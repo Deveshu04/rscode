@@ -289,6 +289,7 @@ mod text_input;
 mod timeline_view;
 mod title_bar_actions;
 use title_bar_actions::TITLE_BAR_LEADING_GROUP;
+mod window_title;
 mod type_navigation;
 pub(crate) mod unattended_restart;
 mod unicode_highlight;
@@ -1890,20 +1891,6 @@ impl Workbench {
             return self.editors.active_tab().filter(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME).or(Some(editor));
         }
         Some(editor)
-    }
-
-    /// windowTitle.ts `getFullWindowTitle` with the macOS `window.title` default
-    /// `${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}`, the last two
-    /// empty here, or `nameLong` when it is empty, with the title decorations.
-    pub(crate) fn window_title(&self) -> String {
-        let root_name = self.workspace().map(Workspace::label).unwrap_or_default();
-        let active_editor = self.title_editor().map(|editor| self.editor_name(editor)).unwrap_or_default();
-        let parts: Vec<_> = [active_editor, root_name].into_iter().filter(|part| !part.is_empty()).collect();
-        let title = match parts.is_empty() {
-            true => crate::product::name_long().to_string(),
-            false => parts.join(" \u{2014} "),
-        };
-        self.title_decorated(title)
     }
 
     /// windowTitle.ts `getTitleDecorations`: "[Extension Development Host]" before the title in an extension
