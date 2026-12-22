@@ -65,6 +65,8 @@ fn a_file_backed_notebook_keeps_its_name_and_represents_its_path(cx: &mut TestAp
         assert_eq!(workbench.editor_name(workbench.editors.active_tab().unwrap()), "Лабораторна 10.ipynb");
         workbench.sync_window_title(window);
         assert_eq!(workbench.lifecycle.represented_filename.as_deref(), Some(path));
+        workbench.update_setting("window.title", json!("${activeEditorLong}${separator}${activeFolderShort}"));
+        assert_eq!(workbench.window_title(), format!("{} \u{2014} notes", crate::quick_input::path_label(path, None)));
     });
 }
 

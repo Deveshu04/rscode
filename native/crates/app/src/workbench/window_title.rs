@@ -83,7 +83,9 @@ impl Workbench {
     fn window_title_values(&self) -> HashMap<&'static str, TemplateValue> {
         let workspace = self.workspace();
         let editor = self.title_editor();
-        let file = editor.filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
+        // EditorResourceAccessor `getOriginalUri`: a notebook's tab stands for its file.
+        let resource = self.active_notebook_resource().or_else(|| editor.map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())));
+        let file = resource.filter(|(scheme, _)| scheme == "file").map(|(_, path)| path);
         let folder = file.as_deref().and_then(Path::parent);
         let active_editor_short = editor.map(|editor| self.editor_name(editor)).unwrap_or_default();
         let active_editor_medium = file.as_deref().map(|file| path_label(file, workspace)).unwrap_or_else(|| active_editor_short.clone());
