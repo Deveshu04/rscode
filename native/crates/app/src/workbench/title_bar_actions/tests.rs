@@ -13,6 +13,7 @@ use crate::languages::Languages;
 use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::window_title::default_title;
 
 #[test]
 fn the_title_menu_reveals_each_folder_of_the_file_from_the_file_up() {
@@ -117,9 +118,9 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     // Off, the command center leaves the window title, and Navigation Controls leave the menu with it.
     workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("toggle.window.commandCenter", Vec::new(), window, cx));
     assert_eq!(user_settings(), json!({ "window.commandCenter": false }));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "notes.txt");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), default_title("notes.txt"));
     workbench.update(cx, |workbench, _| workbench.extension_development = true);
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "[Extension Development Host] notes.txt");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), format!("[Extension Development Host] {}", default_title("notes.txt")));
     workbench.update(cx, |workbench, _| workbench.extension_development = false);
     // titlebarpart.css `.has-center`: the plain title sits in the flex center between the growing left and right
     // areas, so the menu bar's minimum width can push it off the window's exact center; click the title itself.

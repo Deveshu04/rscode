@@ -1,17 +1,14 @@
 //! windowTitle.ts `getWindowTitle` with labels.ts `template`: the window title from `window.title` and
 //! `window.titleSeparator` (rscode#1441).
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 
-use config::workspace::{Workspace, is_untitled_workspace};
+use config::configuration::Overrides;
+use config::registry::{DEFAULT_WINDOW_TITLE, DEFAULT_WINDOW_TITLE_SEPARATOR};
+use config::workspace::{WorkspaceFolder, is_untitled_workspace};
 
 use super::Workbench;
 use crate::quick_input::path_label;
-
-/// windowTitle.ts `defaultWindowTitle` and `defaultWindowTitleSeparator` as core-settings.json registers them.
-const DEFAULT_TITLE: &str = "${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}";
-const DEFAULT_SEPARATOR: &str = " \u{2014} ";
 
 /// windowTitle.ts `TITLE_DIRTY`.
 const TITLE_DIRTY: &str = "\u{25cf} ";
@@ -31,7 +28,7 @@ enum Segment {
 
 /// labels.ts `template`: `${name}` replaced by its value, unknown or empty names dropped, and a separator kept only
 /// between two non-empty values or texts.
-pub(super) fn template(template: &str, values: &HashMap<&str, TemplateValue>) -> String {
+pub(super) fn template(template: &str, value: impl Fn(&str) -> Option<TemplateValue>) -> String {
     let mut segments: Vec<(Segment, String)> = Vec::new();
     let mut in_variable = false;
     let mut current = String::new();
@@ -42,10 +39,10 @@ pub(super) fn template(template: &str, values: &HashMap<&str, TemplateValue>) ->
             }
             in_variable = true;
         } else if char == '}' && in_variable {
-            match values.get(current.as_str()) {
-                Some(TemplateValue::Text(text)) if !text.is_empty() => segments.push((Segment::Variable, text.clone())),
+            match value(&current) {
+                Some(TemplateValue::Text(text)) if !text.is_empty() => segments.push((Segment::Variable, text)),
                 Some(TemplateValue::Separator(label)) if segments.last().is_none_or(|(segment, _)| *segment != Segment::Separator) => {
-                    segments.push((Segment::Separator, label.clone()));
+                    segments.push((Segment::Separator, label));
                 }
                 _ => {}
             }
@@ -69,61 +66,94 @@ impl Workbench {
     /// windowTitle.ts `getFullWindowTitle`: `getWindowTitle`, or `nameLong` when it is empty, with the title
     /// decorations, other whitespace than spaces made spaces.
     pub(crate) fn window_title(&self) -> String {
-        let title = self.setting("window.title");
-        let title = template(title.as_str().unwrap_or(DEFAULT_TITLE), &self.window_title_values());
+        let title = self.templated_title();
         let title = match title.is_empty() {
             true => crate::product::name_long().to_string(),
             false => title,
         };
-        self.title_decorated(title).chars().map(|char| if char.is_whitespace() { ' ' } else { char }).collect()
+        // A workspace may set `window.title`: Wayland's `set_title` panics on a NUL and drops the connection on a request
+        // over 4096 bytes, which 1000 characters stay under.
+        self.title_decorated(title).chars().take(1000).map(|char| if char.is_whitespace() || char == '\0' { ' ' } else { char }).collect()
     }
 
-    /// The variables of `getWindowTitle` the port can supply. `folderLocation`, `remoteName`, `focusedView`,
+    /// windowTitle.ts `getWindowTitle`.
+    pub(super) fn templated_title(&self) -> String {
+        let title = self.setting("window.title");
+        let separator = self.setting("window.titleSeparator");
+        let separator = separator.as_str().unwrap_or(DEFAULT_WINDOW_TITLE_SEPARATOR);
+        template(title.as_str().unwrap_or(DEFAULT_WINDOW_TITLE), |name| match name {
+            "separator" => Some(TemplateValue::Separator(separator.to_owned())),
+            _ => self.window_title_variable(name).map(TemplateValue::Text),
+        })
+    }
+
+    /// windowTitle.ts `isCustomTitleFormat`: `window.title` or `window.titleSeparator` is configured.
+    pub(super) fn is_custom_title_format(&self) -> bool {
+        let settings = self.settings.lock().unwrap();
+        ["window.title", "window.titleSeparator"].iter().any(|key| {
+            let inspected = settings.configuration.inspect(key, &Overrides::default());
+            [inspected.application, inspected.user_local, inspected.workspace, inspected.workspace_folder, inspected.layout].iter().any(|layer| layer.value.is_some())
+        })
+    }
+
+    /// A variable of `getWindowTitle` the port can supply. `folderLocation`, `remoteName`, `focusedView`,
     /// `activeEditorState` and the variables views register stay empty.
-    fn window_title_values(&self) -> HashMap<&'static str, TemplateValue> {
+    fn window_title_variable(&self, name: &str) -> Option<String> {
         let workspace = self.workspace();
         let editor = self.title_editor();
-        // EditorResourceAccessor `getOriginalUri`: a notebook's tab stands for its file.
-        let resource = self.active_notebook_resource().or_else(|| editor.map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())));
-        let file = resource.filter(|(scheme, _)| scheme == "file").map(|(_, path)| path);
-        let folder = file.as_deref().and_then(Path::parent);
-        let active_editor_short = editor.map(|editor| self.editor_name(editor)).unwrap_or_default();
-        let active_editor_medium = file.as_deref().map(|file| path_label(file, workspace)).unwrap_or_else(|| active_editor_short.clone());
-        let active_editor_long = file.as_deref().map(|file| path_label(file, None)).unwrap_or_else(|| active_editor_medium.clone());
-        let root_name = workspace.map(Workspace::label).unwrap_or_default();
-        let root_name_short = match workspace.and_then(|workspace| workspace.file.as_deref()) {
-            Some(file) if !is_untitled_workspace(file) => file.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            _ => root_name.clone(),
-        };
-        let root = workspace.and_then(|workspace| workspace.file.clone().or_else(|| workspace.folders.first().map(|folder| folder.fs_path().to_path_buf())));
-        // WorkbenchState.FOLDER: the window's one folder; otherwise the folder of the active file.
-        let workspace_folder = workspace.and_then(|workspace| match workspace.file {
-            None => workspace.folders.first(),
-            Some(_) => file.as_deref().and_then(|file| workspace.folder_of(file)),
-        });
-        let dirty = editor.filter(|editor| self.editor_shows_dirty(editor)).map(|_| TITLE_DIRTY.to_owned()).unwrap_or_default();
-        let profile_name = self.user_data_profiles.state.as_ref().filter(|state| !state.current.is_default).map(|state| state.current.name.clone()).unwrap_or_default();
-        let separator = self.setting("window.titleSeparator").as_str().unwrap_or(DEFAULT_SEPARATOR).to_owned();
-        let text = |value: String| TemplateValue::Text(value);
-        HashMap::from([
-            ("activeEditorShort", text(active_editor_short)),
-            ("activeEditorMedium", text(active_editor_medium)),
-            ("activeEditorLong", text(active_editor_long)),
-            ("activeEditorLanguageId", text(editor.map(|editor| editor.document().language_id.clone()).unwrap_or_default())),
-            ("activeFolderShort", text(folder.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())),
-            ("activeFolderMedium", text(folder.map(|folder| path_label(folder, workspace)).unwrap_or_default())),
-            ("activeFolderLong", text(folder.map(|folder| path_label(folder, None)).unwrap_or_default())),
-            ("rootName", text(root_name)),
-            ("rootNameShort", text(root_name_short)),
-            ("rootPath", text(root.as_deref().map(|root| path_label(root, None)).unwrap_or_default())),
-            ("folderName", text(workspace_folder.map(|folder| folder.name.clone()).unwrap_or_default())),
-            ("folderPath", text(workspace_folder.map(|folder| path_label(folder.fs_path(), None)).unwrap_or_default())),
-            ("dirty", text(dirty)),
-            ("appName", text(crate::product::name_long().to_string())),
-            ("profileName", text(profile_name)),
-            ("separator", TemplateValue::Separator(separator)),
-        ])
+        let active_editor_short = || editor.map(|editor| self.editor_name(editor));
+        Some(match name {
+            "activeEditorShort" => active_editor_short()?,
+            "activeEditorMedium" => match self.title_file() {
+                Some(file) => path_label(&file, workspace),
+                None => active_editor_short()?,
+            },
+            "activeEditorLong" => match self.title_file() {
+                Some(file) => path_label(&file, None),
+                None => active_editor_short()?,
+            },
+            "activeEditorLanguageId" => editor?.document().language_id.clone(),
+            "activeFolderShort" => self.title_file()?.parent()?.file_name()?.to_string_lossy().into_owned(),
+            "activeFolderMedium" => path_label(self.title_file()?.parent()?, workspace),
+            "activeFolderLong" => path_label(self.title_file()?.parent()?, None),
+            "rootName" => workspace?.label(),
+            "rootNameShort" => match workspace?.file.as_deref() {
+                Some(file) if !is_untitled_workspace(file) => file.file_stem()?.to_string_lossy().into_owned(),
+                _ => workspace?.label(),
+            },
+            "rootPath" => match workspace?.file.as_deref() {
+                Some(file) => path_label(file, None),
+                None => path_label(workspace?.folders.first()?.fs_path(), None),
+            },
+            "folderName" => self.title_folder()?.name.clone(),
+            "folderPath" => path_label(self.title_folder()?.fs_path(), None),
+            "dirty" => editor.filter(|editor| self.editor_shows_dirty(editor)).map(|_| TITLE_DIRTY.to_owned())?,
+            "appName" => crate::product::name_long().to_string(),
+            "profileName" => self.user_data_profiles.state.as_ref().filter(|state| !state.current.is_default)?.current.name.clone(),
+            _ => return None,
+        })
     }
+
+    /// EditorResourceAccessor `getOriginalUri` of the title's editor: a notebook's tab stands for its file.
+    fn title_file(&self) -> Option<PathBuf> {
+        let resource = self.active_notebook_resource().or_else(|| self.title_editor().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())));
+        resource.filter(|(scheme, _)| scheme == "file").map(|(_, path)| path)
+    }
+
+    /// WorkbenchState.FOLDER: the window's one folder; otherwise the folder of the active file.
+    fn title_folder(&self) -> Option<&WorkspaceFolder> {
+        let workspace = self.workspace()?;
+        match workspace.file {
+            None => workspace.folders.first(),
+            Some(_) => workspace.folder_of(&self.title_file()?),
+        }
+    }
+}
+
+/// What `window.title`'s default makes of `title`: off macOS the product's name ends it.
+#[cfg(test)]
+pub(super) fn default_title(title: &str) -> String {
+    if cfg!(target_os = "macos") { title.to_owned() } else { format!("{title} - RSCode") }
 }
 
 #[cfg(test)]

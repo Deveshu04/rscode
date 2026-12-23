@@ -1,22 +1,20 @@
-use std::collections::HashMap;
 use std::path::Path;
 
 use exthost::scan::scan_extension;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 
-use super::{TemplateValue, template};
+use super::{TemplateValue, default_title, template};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
 fn apply(text: &str, pairs: &[(&'static str, &str)], separator: Option<&str>) -> String {
-    let mut values: HashMap<&str, TemplateValue> = pairs.iter().map(|(name, value)| (*name, TemplateValue::Text(value.to_string()))).collect();
-    if let Some(separator) = separator {
-        values.insert("separator", TemplateValue::Separator(separator.to_owned()));
-    }
-    template(text, &values)
+    template(text, |name| match name {
+        "separator" => separator.map(|separator| TemplateValue::Separator(separator.to_owned())),
+        _ => pairs.iter().find(|(pair, _)| *pair == name).map(|(_, value)| TemplateValue::Text(value.to_string())),
+    })
 }
 
 // labels.test.ts `template`.
@@ -84,7 +82,7 @@ fn the_window_title_follows_window_title_and_its_separator(cx: &mut TestAppConte
     let (workbench, cx) = workbench(&file, cx);
     let title = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.window_title());
 
-    assert_eq!(title(cx), name, "the registered default: the file, no folder");
+    assert_eq!(title(cx), default_title(&name), "the registered default: the file, no folder");
 
     // The title is read on every render, so a changed setting shows without reopening the window.
     set(&workbench, cx, "window.title", json!("MyTitle"));
@@ -93,5 +91,43 @@ fn the_window_title_follows_window_title_and_its_separator(cx: &mut TestAppConte
     set(&workbench, cx, "window.title", json!("${dirty}${activeEditorShort}${separator}${appName}"));
     set(&workbench, cx, "window.titleSeparator", json!(" | "));
     assert_eq!(title(cx), format!("{name} | RSCode"));
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// windowTitle.ts `getCommandCenterLabel` and `isCustomTitleFormat`: a configured title or separator replaces the
+/// workspace's name, "Search" when it is empty, with a sign for each line break.
+#[gpui::test]
+fn the_command_center_shows_a_configured_window_title(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-command-center-title-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    let (workbench, cx) = workbench(&file, cx);
+    let label = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.command_center_label());
+
+    assert_eq!(label(cx), "Search", "no workspace, nothing configured");
+    set(&workbench, cx, "window.titleSeparator", json!(" | "));
+    assert!(label(cx).contains(&name), "a separator alone is a custom format");
+    set(&workbench, cx, "window.title", json!("MyTitle"));
+    assert_eq!(label(cx), "MyTitle");
+    set(&workbench, cx, "window.title", json!("a\r\nb\nc"));
+    assert_eq!(label(cx), "a\u{23ce}b\u{23ce}c");
+    set(&workbench, cx, "window.title", json!(""));
+    assert_eq!(label(cx), "Search");
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// A workspace's settings.json reaches Wayland's `set_title`: a NUL panics there, and a request over 4096 bytes ends the
+/// connection.
+#[gpui::test]
+fn the_window_title_has_no_nul_and_fits_a_wayland_request(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-window-title-limits-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let (workbench, cx) = workbench(&file, cx);
+    let title = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.window_title());
+
+    set(&workbench, cx, "window.title", json!("a\u{0}b\tc"));
+    assert_eq!(title(cx), "a b c");
+    set(&workbench, cx, "window.title", json!("\u{1f600}".repeat(5000)));
+    assert_eq!(title(cx).len(), 4000);
     std::fs::remove_file(&file).unwrap();
 }
