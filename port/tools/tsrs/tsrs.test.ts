@@ -1,8 +1,8 @@
-import { expect, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readJsonc, removedTs7Option, useTsrs, workspaceRemovedOption } from './tsrs.js';
+import { create, mdxContributions, readJsonc, removedTs7Option, useTsrs, workspaceRemovedOption } from './tsrs.js';
 
 const settings = (values: Record<string, unknown>) => ({ get: (name: string, fallback?: unknown) => values[name] ?? fallback });
 
@@ -13,6 +13,51 @@ test('the bundled tsrs is the default unless the window needs tsserver', () => {
 	for (const key of ['js/ts.tsdk.path', 'typescript.tsdk', 'js/ts.tsserver.node.path', 'typescript.tsserver.nodePath']) {
 		expect(useTsrs(settings({ [key]: 'custom' }), [])).toBe(false);
 	}
+});
+
+test('MDX is mapped by the files of the MDX extension, and by none when it is disabled', () => {
+	expect(mdxContributions(undefined)).toEqual([]);
+	const [{ inferredProjectContribution: { manifest, options } }] = mdxContributions({ id: 'unifiedjs.vscode-mdx', extensionPath: '/mdx' });
+	expect(manifest.exec).toEqual([process.execPath, join('/mdx/dist/mdx-content-mapper.js')]);
+	expect(options.remarkPlugins).toEqual([join('/mdx/dist/remark-frontmatter.js'), join('/mdx/dist/remark-gfm.js')]);
+});
+
+test('tsrs gets the MDX mapper at each start and when MDX is switched, and runs no mapper in Restricted Mode', async () => {
+	const sent: number[] = [];
+	let mdx: object | undefined = { id: 'unifiedjs.vscode-mdx', extensionPath: '/mdx' };
+	let extensionsChanged = () => {};
+	let stateChanged = (_: { newState: number }) => {};
+	let runsExternalCode: boolean | undefined;
+	const listener = () => ({ dispose() {} });
+	const workspace = { isTrusted: true, getConfiguration: () => settings({}), textDocuments: [], onDidChangeWorkspaceFolders: listener, onDidOpenTextDocument: listener };
+	mock.module('vscode', () => ({ workspace, extensions: { getExtension: () => mdx, onDidChange: (changed: () => void) => (extensionsChanged = changed, listener()) } }));
+	mock.module('./utils/lazy', () => ({ Lazy: class { constructor(private run: () => Promise<void>) {} get value() { return this.run(); } } }));
+	mock.module('vscode-languageclient/node', () => ({
+		State: { Running: 2 },
+		LanguageClient: class {
+			constructor(_id: string, _name: string, _server: object, private options: { initializationOptions: () => { runExternalCode: boolean } }) {}
+			onDidChangeState(changed: typeof stateChanged) { stateChanged = changed; }
+			isRunning() { return true; }
+			async start() {
+				runsExternalCode = this.options.initializationOptions().runExternalCode;
+				stateChanged({ newState: 2 });
+			}
+			async sendRequest(_method: string, { contributions }: { contributions: object[] }) { sent.push(contributions.length); }
+		},
+	}));
+	const start = () => create({ plugins: [] }, { hasValue: false })!.activation.value;
+
+	await start();
+	expect(runsExternalCode).toBe(true);
+	stateChanged({ newState: 1 });
+	stateChanged({ newState: 2 });
+	mdx = undefined;
+	extensionsChanged();
+	expect(sent).toEqual([1, 1, 0]);
+
+	workspace.isTrusted = false;
+	await start();
+	expect(runsExternalCode).toBe(false);
 });
 
 const find = (files: Record<string, unknown>, file = '/p/tsconfig.json') => removedTs7Option(file, path => files[path] as object | undefined);

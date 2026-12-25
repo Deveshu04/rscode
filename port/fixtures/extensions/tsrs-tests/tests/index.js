@@ -3,7 +3,36 @@ const vscode = require('vscode');
 const { execFileSync } = require('node:child_process');
 const { realpathSync } = require('node:fs');
 
+// MDX comes first: opening an .mdx file alone starts tsrs, and the tsserver handoff at the end stops it.
+async function checkMdx() {
+	const uri = vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, 'mdx-smoke.mdx');
+	const document = await vscode.workspace.openTextDocument(uri);
+	const editor = await vscode.window.showTextDocument(document);
+	assert.equal(document.languageId, 'mdx');
+	const word = new vscode.Position(4, 2);
+	const read = async () => {
+		const hovers = await vscode.commands.executeCommand('vscode.executeHoverProvider', uri, word);
+		const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', uri);
+		return { hover: hovers.flatMap(hover => hover.contents).map(content => content.value ?? content).join('\n'), symbols: (symbols ?? []).map(symbol => symbol.name) };
+	};
+	let state = await read();
+	for (let attempt = 0; attempt < 120 && !(state.hover.includes('"hello"') && state.symbols.includes('Heading')); attempt++) {
+		await new Promise(resolve => setTimeout(resolve, 250));
+		state = await read();
+	}
+	assert(state.hover.includes('"hello"'), 'missing type in MDX: ' + state.hover);
+	assert(state.symbols.includes('Heading'), 'missing MDX heading: ' + state.symbols);
+	const definitions = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', uri, word);
+	assert(definitions.some(item => (item.uri ?? item.targetUri).path.endsWith('/mdx-lib.js')), 'missing MDX definition');
+	editor.selection = new vscode.Selection(2, 2, 2, 9);
+	await vscode.commands.executeCommand('mdx.toggleStrong');
+	assert.equal(document.lineAt(2).text, '# **Heading**');
+	await vscode.commands.executeCommand('workbench.action.files.revert');
+	console.log('ok mdx types, definition, symbols and toggle command');
+}
+
 exports.run = async () => {
+	await checkMdx();
 	const uri = vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, 'tsrs-smoke.ts');
 	const document = await vscode.workspace.openTextDocument(uri);
 	await vscode.window.showTextDocument(document);
