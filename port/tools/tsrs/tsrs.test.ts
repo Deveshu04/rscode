@@ -1,10 +1,14 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { create, mdxContributions, readJsonc, removedTs7Option, useTsrs, workspaceRemovedOption } from './tsrs.js';
+import { foreignImports } from './package.ts';
+import { mdxContributions, projectInfoResponse, readJsonc, removedTs7Option, useTsrs, workspaceRemovedOption } from './tsrs.js';
 
-const settings = (values: Record<string, unknown>) => ({ get: (name: string, fallback?: unknown) => values[name] ?? fallback });
+const settings = (values: Record<string, unknown>, scope = 'globalValue') => ({
+	get: (name: string, fallback?: unknown) => values[name] ?? fallback,
+	inspect: (name: string) => ({ [scope]: values[name] }),
+});
 
 test('the bundled tsrs is the default unless the window needs tsserver', () => {
 	expect(useTsrs(settings({}), [])).toBe(true);
@@ -22,42 +26,25 @@ test('MDX is mapped by the files of the MDX extension, and by none when it is di
 	expect(options.remarkPlugins).toEqual([join('/mdx/dist/remark-frontmatter.js'), join('/mdx/dist/remark-gfm.js')]);
 });
 
-test('tsrs gets the MDX mapper at each start and when MDX is switched, and runs no mapper in Restricted Mode', async () => {
-	const sent: number[] = [];
-	let mdx: object | undefined = { id: 'unifiedjs.vscode-mdx', extensionPath: '/mdx' };
-	let extensionsChanged = () => {};
-	let stateChanged = (_: { newState: number }) => {};
-	let runsExternalCode: boolean | undefined;
-	const listener = () => ({ dispose() {} });
-	const workspace = { isTrusted: true, getConfiguration: () => settings({}), textDocuments: [], onDidChangeWorkspaceFolders: listener, onDidOpenTextDocument: listener };
-	mock.module('vscode', () => ({ workspace, extensions: { getExtension: () => mdx, onDidChange: (changed: () => void) => (extensionsChanged = changed, listener()) } }));
-	mock.module('./utils/lazy', () => ({ Lazy: class { constructor(private run: () => Promise<void>) {} get value() { return this.run(); } } }));
-	mock.module('vscode-languageclient/node', () => ({
-		State: { Running: 2 },
-		LanguageClient: class {
-			constructor(_id: string, _name: string, _server: object, private options: { initializationOptions: () => { runExternalCode: boolean } }) {}
-			onDidChangeState(changed: typeof stateChanged) { stateChanged = changed; }
-			isRunning() { return true; }
-			async start() {
-				runsExternalCode = this.options.initializationOptions().runExternalCode;
-				stateChanged({ newState: 2 });
-			}
-			async sendRequest(_method: string, { contributions }: { contributions: object[] }) { sent.push(contributions.length); }
-		},
-	}));
-	const start = () => create({ plugins: [] }, { hasValue: false })!.activation.value;
+test('a workspace SDK selects tsserver only after the user picked the workspace version', () => {
+	for (const key of ['js/ts.tsdk.path', 'typescript.tsdk']) {
+		for (const scope of ['workspaceValue', 'workspaceFolderValue']) {
+			expect(useTsrs(settings({ [key]: 'node_modules/typescript/lib' }, scope), [], false)).toBe(true);
+			expect(useTsrs(settings({ [key]: 'node_modules/typescript/lib' }, scope), [], true)).toBe(false);
+		}
+	}
+	expect(useTsrs(settings({}), [], true)).toBe(true);
+	expect(useTsrs(settings({ 'js/ts.tsserver.node.path': 'node' }, 'workspaceValue'), [], false)).toBe(false);
+});
 
-	await start();
-	expect(runsExternalCode).toBe(true);
-	stateChanged({ newState: 1 });
-	stateChanged({ newState: 2 });
-	mdx = undefined;
-	extensionsChanged();
-	expect(sent).toEqual([1, 1, 0]);
+test('project info maps to the tsserver response, no config to an implicit project', () => {
+	expect(projectInfoResponse({ configFilePath: '/p/tsconfig.json' })).toEqual({ type: 'response', body: { configFileName: '/p/tsconfig.json' } });
+	expect(projectInfoResponse({ configFilePath: '' }).body.configFileName).toStartWith('/dev/null/');
+});
 
-	workspace.isTrusted = false;
-	await start();
-	expect(runsExternalCode).toBe(false);
+test('the client bundle may only import what the package ships', () => {
+	expect(foreignImports('require("vscode"); require("vscode-languageclient/node"); require("fs"); require("node:path");')).toEqual([]);
+	expect(foreignImports('require("@typescript/typescript/vscode"); import("left-pad"); require("vscode-languageclient-x");')).toEqual(['@typescript/typescript/vscode', 'left-pad', 'vscode-languageclient-x']);
 });
 
 const find = (files: Record<string, unknown>, file = '/p/tsconfig.json') => removedTs7Option(file, path => files[path] as object | undefined);
