@@ -1561,3 +1561,18 @@ fn the_focused_terminal_tells_its_shell_integration_and_shell_type(cx: &mut gpui
     cx.run_until_parked();
     assert_eq!(keys(true, Some("zsh"), cx), (Some(serde_json::json!(false)), Some(serde_json::json!("zsh"))));
 }
+
+/// terminalActions.ts `NewWithCwd` (rscode#1826).
+#[gpui::test]
+fn new_with_cwd_starts_the_terminal_in_that_folder(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    let cwd = std::env::temp_dir();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.newWithCwd", vec![serde_json::json!({ "cwd": cwd })], window, cx)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        let view = &workbench.terminal_view;
+        assert_eq!(view.group_instances().len(), 2);
+        assert_eq!(view.instance(view.active_instance_id().unwrap()).unwrap().launch.cwd, cwd);
+        assert!(view.focus.is_focused(window));
+    });
+}

@@ -841,7 +841,7 @@ impl OpenEditor {
 
     /// `MoveOperations.vertical` over view lines: keeps the visible column of the view line, plus the leftover,
     /// and goes to the document's edge when there is no view line to go to.
-    fn vertical_in_view(&self, position: Position, row_end: bool, leftover: isize, down: bool, count: usize) -> (Position, isize, bool) {
+    pub(super) fn vertical_in_view(&self, position: Position, row_end: bool, leftover: isize, down: bool, count: usize) -> (Position, isize, bool) {
         let view_line = self.position_view_line(position, row_end);
         let segment = self.segment(view_line);
         let visible = self.segment_visible_column(segment, position.column).round() as isize + leftover;

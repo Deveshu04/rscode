@@ -528,6 +528,11 @@ impl Workbench {
             workbench.create_new_terminal(window, cx);
             Outcome::done()
         });
+        self.commands.register("workbench.action.terminal.newWithCwd", |workbench, args, window, cx| {
+            let cwd = args.first().and_then(|args| args["cwd"].as_str()).filter(|cwd| !cwd.is_empty()).map(PathBuf::from);
+            workbench.create_terminal_at_default_location(cwd, window, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.action.terminal.split", |workbench, args, window, cx| {
             // terminalService.ts `getInstanceHost`: TerminalLocation.Panel uses the group service.
             if args.first().is_some_and(|options| options["location"] == 1) {
