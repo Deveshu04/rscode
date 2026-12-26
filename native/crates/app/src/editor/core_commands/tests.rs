@@ -167,6 +167,16 @@ fn a_fold_is_one_step_by_folded_lines() {
 }
 
 #[test]
+fn a_fraction_rounds_up_only_for_folded_lines_up_and_down() {
+    let mut editor = editor(TEXT, "\n");
+    for (to, expected) in [("right", (1, 4)), ("left", (1, 3))] {
+        move_to(&mut editor, if to == "right" { (1, 3) } else { (1, 4) });
+        run(&mut editor, json!({ "to": to, "by": "foldedLine", "value": 1.5 }));
+        assert_eq!(head(&editor), expected, "{to}");
+    }
+}
+
+#[test]
 fn viewport_moves_leave_one_cursor_and_others_move_all() {
     let mut editor = editor(TEXT, "\n");
     let carets = || vec![Selection::caret(Position::new(0, 2)), Selection::caret(Position::new(1, 2))];

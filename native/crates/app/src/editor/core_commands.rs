@@ -57,13 +57,14 @@ impl CursorMove {
     /// `CursorMove.parse`: `None` for an unknown `to`; an unknown `by` counts as none.
     pub fn parse(args: &Value) -> Option<Self> {
         let by = MoveBy::deserialize(&args["by"]).ok();
+        let to = MoveTo::deserialize(&args["to"]).ok()?;
         // `_targetFoldedDown` and `_targetFoldedUp` take a step for a part of one.
-        let whole = |value: f64| if by == Some(MoveBy::FoldedLine) { value.ceil() } else { value };
+        let folded = by == Some(MoveBy::FoldedLine) && matches!(to, MoveTo::Up | MoveTo::Down);
         Some(CursorMove {
-            to: MoveTo::deserialize(&args["to"]).ok()?,
+            to,
             by,
             select: args["select"] == true,
-            value: args["value"].as_f64().filter(|value| *value != 0.).map_or(1, |value| whole(value) as i64),
+            value: args["value"].as_f64().filter(|value| *value != 0.).map_or(1, |value| (if folded { value.ceil() } else { value }) as i64),
             no_history: args["noHistory"] == true,
         })
     }
