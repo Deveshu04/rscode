@@ -8,6 +8,7 @@ use gpui::{Context, Task, Window};
 use serde_json::{Value, json};
 
 use super::Accept;
+use crate::commands::Outcome;
 use crate::fuzzy_scorer::{PreparedQuery, piece_to_query, prepare_query, score_fuzzy2};
 use crate::outline_model::Range;
 use crate::quick_input::{Entry, Item};
@@ -83,20 +84,29 @@ impl Workbench {
         Some((entries, picks.into_iter().map(Accept::WorkspaceSymbol).collect(), false))
     }
 
-    /// `getWorkspaceSymbols` after the typing delay: every provider asked, each one's previous result released
-    /// (`$releaseWorkspaceSymbols`), a failing one giving nothing, then the duplicates dropped.
+    /// `getWorkspaceSymbols` after the typing delay.
     fn search_workspace_symbols(&mut self, id: i64, query: String, window: &Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(TYPING_SEARCH_DELAY).await;
-            let Ok(calls) = workbench.update(cx, |workbench, _| {
-                let providers: Vec<(u64, bool)> = workbench.language_features.all(REGISTER).map(|registration| (registration.handle, registration.supports_resolve)).collect();
-                providers
-                    .into_iter()
-                    .map(|(handle, resolve)| (handle, resolve, workbench.host.call_cancellable("ExtHostLanguageFeatures", "$provideWorkspaceSymbols", vec![json!(handle), json!(query)])))
-                    .collect::<Vec<_>>()
-            }) else {
-                return;
-            };
+            let Ok(symbols) = workbench.update(cx, |workbench, cx| workbench.workspace_symbols(&query, cx)) else { return };
+            let symbols = symbols.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let Some(state) = workbench.quick_access.workspace_symbols.as_mut().filter(|state| state.input == id) else { return };
+                state.symbols = Some(symbols);
+                workbench.update_quick_access_picks(id, window, cx);
+            });
+        })
+    }
+
+    /// `getWorkspaceSymbols`: every provider asked, each one's previous result released (`$releaseWorkspaceSymbols`),
+    /// a failing one giving nothing, then the duplicates dropped.
+    fn workspace_symbols(&mut self, query: &str, cx: &mut Context<Self>) -> Task<Vec<WorkspaceSymbol>> {
+        let providers: Vec<(u64, bool)> = self.language_features.all(REGISTER).map(|registration| (registration.handle, registration.supports_resolve)).collect();
+        let calls: Vec<_> = providers
+            .into_iter()
+            .map(|(handle, resolve)| (handle, resolve, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideWorkspaceSymbols", vec![json!(handle), json!(query)])))
+            .collect();
+        cx.spawn(async move |workbench, cx| {
             let mut symbols = Vec::new();
             let mut results = Vec::new();
             for (handle, supports_resolve, call) in calls {
@@ -106,17 +116,26 @@ impl Workbench {
                 }
                 symbols.extend(answer["symbols"].as_array().into_iter().flatten().filter_map(|dto| WorkspaceSymbol::from_dto(handle, supports_resolve, dto)));
             }
-            let _ = workbench.update_in(cx, |workbench, window, cx| {
+            let _ = workbench.update(cx, |workbench, _| {
                 for (handle, cache_id) in results {
                     if let Some(previous) = workbench.quick_access.workspace_symbol_results.insert(handle, cache_id) {
                         workbench.host.send("ExtHostLanguageFeatures", "$releaseWorkspaceSymbols", vec![json!(handle), json!(previous)]);
                     }
                 }
-                let Some(state) = workbench.quick_access.workspace_symbols.as_mut().filter(|state| state.input == id) else { return };
-                state.symbols = Some(deduplicate(symbols));
-                workbench.update_quick_access_picks(id, window, cx);
             });
+            deduplicate(symbols)
         })
+    }
+
+    /// search.contribution.ts `_executeWorkspaceSymbolProvider`.
+    pub(in crate::workbench) fn register_workspace_symbol_command(&mut self) {
+        self.commands.register("_executeWorkspaceSymbolProvider", |workbench, args, _, cx| {
+            let Some(query) = args.first().and_then(Value::as_str) else { return Outcome::error("Illegal argument") };
+            let symbols = workbench.workspace_symbols(query, cx);
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            cx.spawn(async move |_, _| drop(sender.send(Ok(symbols.await.into_iter().map(|symbol| symbol.dto).collect())))).detach();
+            Outcome::Pending(receiver)
+        });
     }
 
     /// `labelService.getUriLabel(uri, { relative: true })`.

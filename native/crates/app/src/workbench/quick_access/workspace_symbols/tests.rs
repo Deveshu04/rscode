@@ -62,3 +62,15 @@ fn the_picker_asks_the_providers_and_opens_the_accepted_symbol(cx: &mut TestAppC
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().selection().head, crate::editor::Position::new(1, 9)));
 }
+
+/// rscode#1823: `vscode.executeWorkspaceSymbolProvider` answers the providers' symbols without duplicates.
+#[gpui::test]
+fn execute_workspace_symbol_provider_answers_the_symbols(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, _) = open(cx, "execute-workspace-symbols", "");
+    workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(7), json!(false)]));
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeWorkspaceSymbolProvider", vec![json!("ma")], window, cx));
+    let (main, map) = (symbol("main", 11, None, 2).dto, symbol("map", 11, None, 5).dto);
+    answer(&receiver, "$provideWorkspaceSymbols", json!({ "cacheId": 3, "symbols": [map, main, main] }), cx);
+    let Outcome::Pending(mut result) = outcome else { panic!("the providers answer later") };
+    assert_eq!(result.try_recv().unwrap(), Some(Ok(json!([main, map]))));
+}

@@ -2,6 +2,7 @@
 //! mainThreadEditor.ts. `main_thread_commands.rs::route` names them; they arrive through `main_thread.rs`.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use config::configuration::Overrides;
@@ -10,13 +11,14 @@ use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
 use exthost::settings_file_system;
 use files::encoding;
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::auto_save::SaveReason;
 use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
+use super::text_files::{Stat, read_with_stat};
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::editor::{
@@ -251,16 +253,85 @@ impl Workbench {
         if document.too_large_for_syncing {
             return Err(too_large());
         }
-        let index = self.editors.open_model(document);
-        let model = &mut self.editors.models[index];
-        model.text_model_mut().add_host_reference(Instant::now());
-        model.text_model_mut().associated_file = scheme == "untitled";
-        self.editors_changed(cx);
+        self.open_host_model(document, cx);
         // `_handleUntitledScheme` ends in `_doCreateUntitled`, which marks the host's document dirty.
         if scheme == "untitled" {
             self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(true)]);
         }
         Ok(uri.clone())
+    }
+
+    /// Opens a model without an editor and sends it to the host, which references it.
+    fn open_host_model(&mut self, document: TextDocument, cx: &mut Context<Self>) {
+        let associated_file = document.scheme == "untitled";
+        let index = self.editors.open_model(document);
+        let mut model = self.editors.models[index].text_model_mut();
+        model.add_host_reference(Instant::now());
+        model.associated_file = associated_file;
+        drop(model);
+        self.editors_changed(cx);
+    }
+
+    /// editorExtensions.ts `registerModelAndPositionCommand`: `handler` runs with a model of its first argument, which
+    /// `createModelReference` loads when none is open. A file is read off the main thread.
+    pub(super) fn register_model_command(&mut self, id: impl Into<String>, handler: impl Fn(&mut Self, Vec<Value>, &mut Context<Self>) -> Outcome + 'static) {
+        let handler = Rc::new(handler);
+        self.commands.register(id, move |workbench, args, window, cx| {
+            let Some((resource, (scheme, path))) = args.first().and_then(|uri| Some((uri.clone(), uri_parts(uri).ok()?))) else { return Outcome::error("Illegal argument") };
+            if workbench.editors.model(scheme, &path).is_some() {
+                return handler(workbench, args, cx);
+            }
+            let scheme = scheme.to_owned();
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            let handler = handler.clone();
+            let run = move |workbench: &mut Self, opened: HostResult, cx: &mut Context<Self>| {
+                let outcome = match opened {
+                    Ok(_) => handler(workbench, args, cx),
+                    Err(error) => Outcome::Ready(Err(error)),
+                };
+                match outcome {
+                    Outcome::Ready(result) => drop(sender.send(result)),
+                    Outcome::Pending(result) => cx.background_spawn(async move { drop(result.await.map(|result| sender.send(result))) }).detach(),
+                }
+            };
+            if !on_disk(&scheme) {
+                workbench.with_host_text(resource.clone(), window, cx, move |workbench, _, cx| {
+                    let opened = workbench.try_open_document(&resource, &Value::Null, &Value::Null, false, cx);
+                    run(workbench, opened, cx);
+                });
+                return Outcome::Pending(receiver);
+            }
+            let read = cx.background_spawn({
+                let path = path.clone();
+                async move { read_with_stat(&path) }
+            });
+            cx.spawn(async move |workbench, cx| {
+                let read = read.await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    let opened = workbench.open_read_model(&scheme, &path, read, cx);
+                    run(workbench, opened, cx);
+                });
+            })
+            .detach();
+            Outcome::Pending(receiver)
+        });
+    }
+
+    /// `try_open_document` for a file that was read already.
+    fn open_read_model(&mut self, scheme: &str, path: &Path, read: std::io::Result<(Option<Stat>, Vec<u8>)>, cx: &mut Context<Self>) -> HostResult {
+        // Another open may have made the model meanwhile.
+        if self.editors.model(scheme, path).is_some() {
+            return Ok(Value::Null);
+        }
+        let error = |detail: String| serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)));
+        let (stat, bytes) = read.map_err(|failed| error(format!("Unable to read file '{}' ({failed})", path.display())))?;
+        self.keep_stat(scheme, path, stat);
+        let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap());
+        if document.too_large_for_syncing {
+            return Err(error("Files above 50MB cannot be synchronized with extensions.".into()));
+        }
+        self.open_host_model(document, cx);
+        Ok(Value::Null)
     }
 
     /// `setEncoding(encoding, EncodingMode.Decode)` of an open model: an untitled model takes the encoding, a clean

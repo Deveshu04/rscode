@@ -424,3 +424,36 @@ fn the_definition_preview_of_a_dirty_file_in_another_group_is_its_unsaved_text(c
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// rscode#1823, editorExtensions.ts `registerModelAndPositionCommand`: a file no editor has open gets a model for the call.
+#[gpui::test]
+fn execute_provider_commands_load_a_file_that_is_not_open(cx: &mut TestAppContext) {
+    let position = json!({ "lineNumber": 1, "column": 1 });
+    for (id, provide) in [("_executeDefinitionProvider", Some("$provideDefinition")), ("_executeReferenceProvider", Some("$provideReferences")), ("_executeDocumentHighlights", None), ("_executeHoverProvider", None), ("_executePrepareCallHierarchy", None), ("_executeCompletionItemProvider", None), ("_executeSignatureHelpProvider", None), ("_executeFormatDocumentProvider", None)] {
+        let (workbench, cx, receiver, dir) = open(cx, &format!("unopened-{id}"), "foo\n");
+        let path = dir.join("b.txt");
+        std::fs::write(&path, "bar\n").unwrap();
+        let run = |path: &Path, cx: &mut VisualTestContext| {
+            let uri = exthost::scan::file_uri(path);
+            let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(id, vec![uri, position.clone()], window, cx));
+            cx.run_until_parked();
+            let Outcome::Pending(result) = outcome else { panic!("{id} reads the file first") };
+            result
+        };
+        let mut result = run(&path, cx);
+        if let Some(provide) = provide {
+            answer(&receiver, provide, json!([link(&dir, 1, 1, 4)]), cx);
+        }
+        let result = result.try_recv().unwrap().expect("an answer");
+        assert!(result.is_ok(), "{id}: {result:?}");
+        if provide.is_some() {
+            assert_eq!(result.unwrap().as_array().unwrap().len(), 1, "{id}");
+        }
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.editors.model("file", &path).unwrap().document().lines, ["bar", ""]);
+            assert_eq!(workbench.editors.editors.len(), 1, "{id} opens no tab");
+        });
+        let missing = run(&dir.join("missing.txt"), cx).try_recv().unwrap().unwrap().unwrap_err();
+        assert!(missing["message"].as_str().unwrap().contains("Unable to read file"), "{id}: {missing}");
+    }
+}
