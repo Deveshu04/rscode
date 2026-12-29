@@ -82,6 +82,21 @@ fn auto_save_saves_before_the_shutdown(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
+/// debugLifecycle.ts: only a root session asks, and only with `debug.confirmOnExit`.
+#[gpui::test]
+fn an_active_debug_session_asks_before_the_shutdown(cx: &mut TestAppContext) {
+    for (confirm, parent, quits) in [("never", None, true), ("always", Some("root"), true), ("always", None, false)] {
+        let settings = json!({ "files.autoSave": "onFocusChange", "files.hotExit": "off", "window.dialogStyle": "custom", "debug.confirmOnExit": confirm });
+        let (workbench, cx, _) = open(cx, &settings.to_string());
+        workbench.update(cx, |workbench, _| {
+            let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node" }), json!({}), None, json!({}));
+            session.parent = parent.map(str::to_owned);
+            workbench.debug.sessions = vec![session];
+        });
+        assert_eq!(quit(&workbench, cx), quits, "{confirm} {parent:?}");
+    }
+}
+
 /// workingCopyBackupTracker.test.ts 'onWillShutdown - no veto if user does not want to save': without dialogs
 /// (extension tests) `showSaveConfirm` answers Don't Save, which reverts.
 #[gpui::test]

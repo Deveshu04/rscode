@@ -3839,10 +3839,12 @@ impl Workbench {
         }
         let [(mut info_lines, info_color), (mut error_lines, error_color)] = self.keybinding_ruler_marks(editor);
         let [(mut marker_info_lines, marker_info), (mut marker_warning_lines, marker_warning), (mut marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
+        let mut breakpoint_lines = self.breakpoint_ruler_lines(editor);
+        let breakpoint_color = self.color("debugIcon.breakpointForeground");
         let mut quick_diff = self.quick_diff_ruler_lines(editor);
         let [(mut resolved_lines, resolved), (mut unresolved_lines, unresolved), (mut draft_lines, draft)] = self.comment_ruler_lines(editor);
         let mut decoration_marks = self.text_decoration_ruler_marks(editor);
-        for lines in [&mut highlight_lines, &mut read_lines, &mut write_lines, &mut bracket_lines, &mut range_lines, &mut find_lines, &mut current_find_lines, &mut info_lines, &mut error_lines, &mut marker_info_lines, &mut marker_warning_lines, &mut marker_error_lines, &mut resolved_lines, &mut unresolved_lines, &mut draft_lines] {
+        for lines in [&mut highlight_lines, &mut read_lines, &mut write_lines, &mut bracket_lines, &mut range_lines, &mut find_lines, &mut current_find_lines, &mut info_lines, &mut error_lines, &mut marker_info_lines, &mut marker_warning_lines, &mut marker_error_lines, &mut resolved_lines, &mut unresolved_lines, &mut draft_lines, &mut breakpoint_lines] {
             for (start, end) in lines.iter_mut() {
                 (*start, *end) = editor.view_lines_of(*start, *end);
             }
@@ -3895,6 +3897,7 @@ impl Workbench {
                     (&resolved_lines, resolved, center),
                     (&unresolved_lines, unresolved, center),
                     (&draft_lines, draft, center),
+                    (&breakpoint_lines, breakpoint_color, (lanes.full_x, lanes.center_x - lanes.full_x)),
                     (&highlight_lines, highlight, center),
                     (&read_lines, read_color, center),
                     (&write_lines, write_color, center),
