@@ -106,10 +106,12 @@ pub struct TaskService {
 }
 
 /// mainThreadTask.ts `IRequestedExecution`, which the run keeps when a later one of the same id takes its place.
-type RequestedExecution = Rc<Cell<Requested>>;
+pub(super) type RequestedExecution = Rc<Cell<Requested>>;
 
 #[derive(Clone, Copy, Default)]
-struct Requested {
+pub(super) struct Requested {
+    /// This request created an instance, rather than joining one that was already running.
+    pub(super) started: bool,
     /// The terminal of the instance the run selected.
     terminal: Option<u32>,
     /// `$terminateTask` asked to end it before that.
@@ -423,11 +425,12 @@ impl Workbench {
         let (reply, receiver) = oneshot::channel();
         drop(self.with_task_trust(window, cx, move |workbench, _, cx| {
             let fetched = workbench.fetch_tasks(task_type, cx);
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = reply.send(fetched.await.unwrap_or_default());
-                })
-                .detach();
+            // On the main thread, so requests get their tasks in the order they came: a background thread could let a
+            // later `$executeTask` start first, and the `$terminateTask` of the earlier one would end it.
+            cx.spawn(async move |_, _| {
+                let _ = reply.send(fetched.await.unwrap_or_default());
+            })
+            .detach();
             Outcome::done()
         }));
         receiver
@@ -583,7 +586,7 @@ impl Workbench {
 
     /// `_computeTasksForSingleConfig`: the tasks of one tasks.json value; `uuid_scope` keeps each file's task ids apart.
     fn parse_configured_tasks(&mut self, config: &Value, folder: &Path, uuid_scope: PathBuf) -> Vec<Task> {
-        let folder_uri = json!({ "$mid": 1, "scheme": "file", "path": folder });
+        let folder_uri = exthost::scan::file_uri(folder);
         let uuids = &mut self.tasks.uuids;
         let (parsed, errors) = parse_tasks_json(config, folder, &folder_uri, &self.tasks.definitions, &mut |label| uuids.entry((uuid_scope.clone(), label.to_owned())).or_insert_with(exthost::main_thread_storage::generate_uuid).clone());
         for error in errors {
@@ -819,6 +822,9 @@ impl Workbench {
         }
         self.task_status_active(terminal, has_collector);
         // terminalTaskSystem.ts `_attachTerminal`: a termination requested before the terminal was attached.
+        if let Some(run) = &requested {
+            run.set(Requested { started: true, ..run.get() });
+        }
         self.select_requested_instance(requested, terminal, window, cx);
     }
 
@@ -827,7 +833,7 @@ impl Workbench {
     fn select_requested_instance(&mut self, requested: Option<RequestedExecution>, terminal: u32, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(requested) = requested else { return false };
         let terminate = requested.get().terminate;
-        requested.set(Requested { terminal: Some(terminal), terminate });
+        requested.set(Requested { terminal: Some(terminal), ..requested.get() });
         if terminate {
             self.kill_terminal(terminal, window, cx);
         }
@@ -976,7 +982,8 @@ impl Workbench {
         let Some(index) = self.tasks.active.iter().position(|active| active.terminal == terminal) else { return };
         let Some(mut collector) = self.tasks.active[index].collector.take() else { return };
         let mut changes = Vec::new();
-        let events = collector.process_output(text, &WorkbenchMarkers(self), &mut changes);
+        let conpty = self.terminal_view.instance(terminal).filter(|t| cfg!(windows) && !t.launch.extension_pty).map(|t| (t.term.columns(), t.term.screen_lines()));
+        let events = collector.process_output(text, conpty, &WorkbenchMarkers(self), &mut changes);
         for event in events {
             match event {
                 CollectorEvent::BackgroundProcessingBegins => {
@@ -1147,17 +1154,21 @@ impl Workbench {
     /// debugTaskRunner.ts `runTask` on the task service: a running instance that is not busy needs nothing, a busy
     /// one is waited for until it goes inactive, else the task runs; a background run is waited for until inactive.
     pub(super) fn run_task_for_debug(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> DebugTaskWait {
+        self.run_tracked_debug_task(task, None, window, cx)
+    }
+
+    pub(super) fn run_tracked_debug_task(&mut self, task: Task, requested: Option<RequestedExecution>, window: &mut Window, cx: &mut Context<Self>) -> DebugTaskWait {
         let running = self.tasks.active.iter().find(|active| active.task.map_key() == task.map_key()).map(|active| active.busy);
         if running == Some(false) {
             return DebugTaskWait::Idle;
         }
         if running.is_none() && !task.is_background {
-            return DebugTaskWait::Exit(self.run_task(task, window, cx));
+            return DebugTaskWait::Exit(self.run_requested_task(task, requested, window, cx));
         }
         let (sender, receiver) = oneshot::channel();
         self.tasks.inactive_waiters.entry(task.map_key()).or_default().push(sender);
         if running.is_none() {
-            drop(self.run_task(task, window, cx));
+            drop(self.run_requested_task(task, requested, window, cx));
         }
         DebugTaskWait::Inactive(receiver)
     }
@@ -1171,11 +1182,11 @@ impl Workbench {
         for change in changes {
             match change {
                 MarkerChange::Set { owner, resource, markers } => {
-                    let uri = json!({ "$mid": 1, "scheme": "file", "path": resource });
+                    let uri = exthost::scan::file_uri(&resource);
                     self.change_many_markers(&owner, &json!([[uri, markers, false]]), cx);
                 }
                 MarkerChange::Remove { owner, resources } => {
-                    let entries: Vec<Value> = resources.iter().map(|resource| json!([{ "$mid": 1, "scheme": "file", "path": resource }, [], false])).collect();
+                    let entries: Vec<Value> = resources.iter().map(|resource| json!([exthost::scan::file_uri(resource), [], false])).collect();
                     self.change_many_markers(&owner, &json!(entries), cx);
                 }
             }
@@ -1386,6 +1397,7 @@ mod tests {
             let tasks = futures::executor::block_on(fetched).unwrap();
             assert_eq!(asked.len(), resolved, "the provider is asked for the configurations without a provided task");
             assert_eq!((asked[0][0].clone(), asked[0][1]["definition"]["type"].clone()), (json!(1), json!("cppbuild")));
+            assert!(asked.iter().any(|args| args[1]["source"]["scope"]["path"] == exthost::scan::file_uri(&dir.join("c"))["path"]));
             assert_eq!(tasks.len(), 2, "each folder's configuration is a task");
             for folder in ["b", "c"] {
                 let task = tasks.iter().find(|task| task.label == format!("{folder}: build")).expect("the resolved task is listed");
@@ -1477,9 +1489,12 @@ mod tests {
         // Stopped while c is looked up, and asked for again before it is found: only the second run goes on.
         request("$executeTask", handle("c"), cx);
         request("$terminateTask", json!(tasks[0].id), cx);
-        request("$executeTask", handle("c"), cx);
         let mut starts = 0;
-        for _ in 0..6 {
+        for round in 0..6 {
+            // One answer behind, so its lookup ends second: the test scheduler ends equal ones in a random order.
+            if round == 1 {
+                request("$executeTask", handle("c"), cx);
+            }
             cx.run_until_parked();
             for message in host.try_iter() {
                 starts += usize::from(message.method == "$onDidStartTask");
@@ -1698,6 +1713,19 @@ mod tests {
         assert_eq!(events(cx), ended);
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn task_markers_send_file_uris_on_add_and_remove(cx: &mut gpui::TestAppContext) {
+        let (workbench, host, dir, cx) = two_folders_configure_one_task("marker-uri", cx);
+        let resource = PathBuf::from(r"C:\src\a.cpp");
+        let set = MarkerChange::Set { owner: "cpp".into(), resource: resource.clone(), markers: vec![json!({ "message": "error" })] };
+        let remove = MarkerChange::Remove { owner: "cpp".into(), resources: vec![resource] };
+        workbench.update(cx, |workbench, cx| workbench.apply_marker_changes(vec![set, remove], cx));
+        let paths: Vec<_> = host.try_iter().filter(|m| m.method == "$acceptMarkersChange").map(|m| m.args[0][0][0]["path"].clone()).collect();
+        assert_eq!(paths, ["/C:/src/a.cpp"; 2]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// terminalTaskSystem.ts `_executeCommand` resolves the matchers' `${workspaceFolder}` (`_collectMatcherVariables`)
     /// of a task without a folder against `folders[0]`, as its command.
     #[gpui::test]
@@ -1757,8 +1785,14 @@ mod tests {
         workbench.update(cx, |workbench, _| {
             workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
             workbench.tasks.active.extend([running("build", "a"), running("watch", "b")]);
-            let folder_uri = exthost::scan::file_uri(&dir.join("a"));
-            workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "attach" }), json!({}), Some(folder_uri), json!({})));
+            let root = crate::debug::session::CompoundRoot::default();
+            for (id, handle, folder) in [("s", 1, "a"), ("peer", 2, "b"), ("child", 3, "a")] {
+                let folder_uri = exthost::scan::file_uri(&dir.join(folder));
+                let options = if id == "child" { json!({ "parentSessionID": "peer", "lifecycleManagedByParent": true }) } else { json!({}) };
+                let mut session = crate::debug::session::Session::new(id.into(), handle, json!({ "name": "Launch", "type": "node", "request": "attach" }), json!({}), Some(folder_uri), options);
+                session.compound_root = Some(root.clone());
+                workbench.debug.sessions.push(session);
+            }
         });
         let folders = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
         let remove_first = |force: bool, cx: &mut gpui::VisualTestContext| {
@@ -1781,6 +1815,10 @@ mod tests {
         remove_first(false, cx);
         answer(0, cx);
         assert_eq!(folders(cx), ["a", "b"], "the folder stays until the debug session ended");
+        assert!(workbench.read_with(cx, |workbench, _| !workbench.debug.session("peer").unwrap().terminated), "the other folder keeps its session");
+        // Let the peer exit before changing the first folder triggers a separate extension host restart prompt.
+        workbench.update_in(cx, |workbench, window, cx| workbench.session_ended("child", window, cx));
+        workbench.update_in(cx, |workbench, window, cx| workbench.session_ended("peer", window, cx));
         workbench.update_in(cx, |workbench, window, cx| workbench.session_ended("s", window, cx));
         cx.run_until_parked();
         assert_eq!(folders(cx), ["b"]);
