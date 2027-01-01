@@ -234,4 +234,9 @@ fn reveal_cursor_brings_the_primary_cursor_along() {
         editor.scroll_editor(EditorScroll::parse(&args).unwrap(), viewport);
         assert_eq!(editor.selections, [Selection::caret(Position::new(expected, 2))], "{args}");
     }
+    let mut editor = editor(&text, "\n");
+    editor.set_selections(vec![Selection::caret(Position::new(22, 2))]);
+    let viewport = Viewport { surrounding_lines: (3, false), ..viewport_of(&mut editor, 20, 10) };
+    editor.scroll_editor(EditorScroll::parse(&json!({ "to": "down", "revealCursor": true })).unwrap(), viewport);
+    assert_eq!(editor.selections, [Selection::caret(Position::new(24, 2))], "`editor.cursorSurroundingLines`");
 }

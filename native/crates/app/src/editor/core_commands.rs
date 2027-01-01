@@ -196,9 +196,9 @@ impl OpenEditor {
         };
         self.set_scroll(top, self.scroll.left, viewport);
         if reveal_cursor {
-            // `getViewRangeWithCursorPadding`, without `editor.cursorSurroundingLines`.
+            // `getViewRangeWithCursorPadding`.
             let mut visible = self.completely_visible_lines(viewport);
-            let padding = viewport.sticky_scroll_lines.min(visible.len() / 2);
+            let padding = viewport.sticky_scroll_lines.max(viewport.surrounding_lines.0).min(visible.len() / 2);
             let padded = visible.start + padding..visible.end - padding.saturating_sub(1);
             if !padded.is_empty() {
                 visible = padded;
