@@ -35,10 +35,8 @@ const FILTER_VALUE_STORAGE_KEY: &str = "debug.repl.filterValue";
 const REPL_TEXTS: TextSurface = TextSurface::Console;
 
 const FONT_SIZE: f32 = 12.;
-/// 1.4 times the font size, rounded.
-const LINE_HEIGHT: f32 = 17.;
-/// Menlo's advance at `FONT_SIZE`, for estimated heights.
-const CHAR_WIDTH: f32 = 7.224;
+/// Menlo's advance in ems, for estimated sizes.
+const CHAR_WIDTH: f32 = 0.602;
 /// The tree's padding on its left and right.
 const TREE_PADDING: f32 = 10.;
 
@@ -98,11 +96,19 @@ struct DrawnRepl {
 /// What changes when an element does: a repeat's count and text length, an evaluation's result.
 type ReplShape = (u8, usize, usize);
 
+/// repl.ts `ReplOptions` and `debug.console.wordWrap`.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ReplLook {
+    font_size: f32,
+    line_height: f32,
+    word_wrap: bool,
+}
+
 /// What the tree knows of the elements of `debug.repl` without building their rows, by their index there.
 #[derive(Default)]
 struct ReplRows {
-    /// What it holds for: `debug.repl_removals`, the width of the rows and the filter query.
-    key: (usize, f32, String),
+    /// What it holds for: `debug.repl_removals`, the width of the rows, the filter query and the look.
+    key: (usize, f32, String, ReplLook),
     rows: Vec<ReplRow>,
 }
 
@@ -111,6 +117,8 @@ struct ReplRow {
     passes_filter: bool,
     /// As last laid out, else estimated.
     height: f32,
+    /// Estimated, for the scroll width without word wrap.
+    width: f32,
 }
 
 impl DebugConsole {
@@ -330,13 +338,20 @@ impl Workbench {
         self.debug_console.limit_at = self.debug.repl.len() + maximum / 4;
     }
 
+    fn repl_look(&self) -> ReplLook {
+        let number = |key: &str| self.setting(key).as_f64().filter(|value| *value > 0.).map(|value| value as f32);
+        let font_size = number("debug.console.fontSize").unwrap_or(FONT_SIZE);
+        ReplLook { font_size, line_height: number("debug.console.lineHeight").unwrap_or((font_size * 1.4).round()), word_wrap: self.setting("debug.console.wordWrap") != false }
+    }
+
     /// Brings what is known of the rows up to `debug.repl`: an element is read again only once it changed.
     fn repl_rows(&self) -> RefMut<'_, ReplRows> {
         let console = &self.debug_console;
+        let look = self.repl_look();
         let width = f32::from(console.scroll.bounds().size.width) - 2. * TREE_PADDING;
         let mut known = console.rows.borrow_mut();
-        if (known.key.0, known.key.1, known.key.2.as_str()) != (self.debug.repl_removals, width, console.filter_query.as_str()) {
-            *known = ReplRows { key: (self.debug.repl_removals, width, console.filter_query.clone()), rows: Vec::new() };
+        if (known.key.0, known.key.1, known.key.2.as_str(), known.key.3) != (self.debug.repl_removals, width, console.filter_query.as_str(), look) {
+            *known = ReplRows { key: (self.debug.repl_removals, width, console.filter_query.clone(), look), rows: Vec::new() };
         }
         let filter = parse_repl_filter(&console.filter_query);
         for (index, element) in self.debug.repl.iter().enumerate() {
@@ -344,7 +359,7 @@ impl Workbench {
             if known.rows.get(index).is_some_and(|row| row.shape == shape) {
                 continue;
             }
-            let row = ReplRow { shape, passes_filter: passes_repl_filter(&filter, element), height: estimated_height(element, width) };
+            let row = ReplRow { shape, passes_filter: passes_repl_filter(&filter, element), height: estimated_height(element, width, look), width: if look.word_wrap { 0. } else { estimated_width(element, look) } };
             match known.rows.get_mut(index) {
                 Some(changed) => *changed = row,
                 None => known.rows.push(row),
@@ -651,11 +666,14 @@ impl Workbench {
     /// while the tree is `at_bottom`.
     fn repl_tree_rows(&self, rows: &[usize], at_bottom: bool, padding_top: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let scroll = &self.debug_console.scroll;
-        let mut total = 0.;
+        let look = self.repl_look();
+        let (mut total, mut width) = (0., 0_f32);
         let mut tops = Vec::with_capacity(rows.len());
         for &index in rows {
             tops.push(total);
-            total += self.debug_console.rows.borrow().rows[index].height;
+            let row = &self.debug_console.rows.borrow().rows[index];
+            total += row.height;
+            width = width.max(row.width);
         }
         let scroll_top = match total > f32::from(scroll.bounds().size.height) {
             true if at_bottom => total,
@@ -670,27 +688,27 @@ impl Workbench {
         let end = tops.partition_point(|top| *top < scroll_top + height);
         let fixed = tops.partition_point(|top| *top < scroll_top).min(end);
         let fixed_top = tops.get(fixed).copied().unwrap_or(total);
-        let above = self.repl_row_box(&rows[first..fixed], true, cx).bottom(px(total - fixed_top));
-        let below = self.repl_row_box(&rows[fixed..end], false, cx).top(px(fixed_top));
-        div().relative().h(px(total)).child(above).child(below)
+        let above = self.repl_row_box(&rows[first..fixed], true, look, cx).bottom(px(total - fixed_top));
+        let below = self.repl_row_box(&rows[fixed..end], false, look, cx).top(px(fixed_top));
+        div().relative().h(px(total)).when(!look.word_wrap, |rows| rows.min_w_full().w(px(width))).child(above).child(below)
     }
 
     /// The rows one under the other, noting their heights once laid out. Those `above` the fixed place take the scroll
     /// position along, so the next draw shows the same rows.
-    fn repl_row_box(&self, rows: &[usize], above: bool, cx: &mut Context<Self>) -> Div {
+    fn repl_row_box(&self, rows: &[usize], above: bool, look: ReplLook, cx: &mut Context<Self>) -> Div {
         let (known, scroll, indices) = (self.debug_console.rows.clone(), self.debug_console.scroll.clone(), rows.to_vec());
         div()
             .absolute()
             .left_0()
             .right_0()
-            .children(rows.iter().map(|&index| self.repl_element(index, &self.debug.repl[index], cx).debug_selector(move || format!("repl-element-{index}"))))
+            .children(rows.iter().map(|&index| self.repl_element(index, &self.debug.repl[index], look, cx).debug_selector(move || format!("repl-element-{index}"))))
             .on_children_prepainted(move |bounds, window, cx| {
                 let (mut grown, mut changed) = (0., false);
                 for (&index, bounds) in indices.iter().zip(&bounds) {
                     let row = &mut known.borrow_mut().rows[index];
                     let difference = f32::from(bounds.size.height) - row.height;
                     // Heights change by whole lines; less is layout rounding to device pixels.
-                    if difference.abs() > LINE_HEIGHT / 2. {
+                    if difference.abs() > look.line_height / 2. {
                         row.height += difference;
                         grown += difference;
                         changed = true;
@@ -762,7 +780,9 @@ impl Workbench {
         let tree = div().relative().flex_1().min_h_0().child(list).child(height_hook).children(self.repl_find_widget(&shown_elements, window, cx));
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
-        let input_height = LINE_HEIGHT + 8.;
+        let look = self.repl_look();
+        let font_family = self.setting("debug.console.fontFamily").as_str().filter(|family| *family != "default").unwrap_or_default().to_owned();
+        let input_height = look.line_height + 8.;
         let input = div()
             .relative()
             .flex_none()
@@ -773,7 +793,7 @@ impl Workbench {
             .border_color(self.color("panel.border"))
             .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
             .child(self.icon("chevron-right", 20., 16., prompt_color))
-            .child(div().flex_1().h(px(LINE_HEIGHT)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
+            .child(div().flex_1().h(px(look.line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
             // The chevron is 20px wide.
             .children(self.repl_suggest_widget(20., input_height, window, cx));
         let console = div()
@@ -782,9 +802,9 @@ impl Workbench {
             .flex()
             .flex_col()
             .track_focus(&self.debug_console.focus)
-            .font_family("Menlo")
-            .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
+            .font_family(super::editor_view::font_info::resolve_family(&font_family, window))
+            .text_size(px(look.font_size))
+            .line_height(px(look.line_height))
             .child(tree)
             .child(input);
         div()
@@ -830,7 +850,7 @@ impl Workbench {
 
     /// The element's row; an evaluation is two, its input over its result. An element has two texts at most, so the first
     /// one's index in the selection is twice its own.
-    fn repl_element(&self, index: usize, element: &ReplElement, cx: &mut Context<Self>) -> Div {
+    fn repl_element(&self, index: usize, element: &ReplElement, look: ReplLook, cx: &mut Context<Self>) -> Div {
         let first_text = index * 2;
         let severity_color = |severity: Severity| match severity {
             Severity::Warning => self.color("debugConsole.warningForeground"),
@@ -841,14 +861,16 @@ impl Workbench {
         match element {
             ReplElement::Output { value, severity, source, count, .. } => {
                 let (text, highlights) = self.ansi_output(value.strip_suffix('\n').unwrap_or(value));
-                let mut row = self.repl_menu_row(index, false, cx).flex().items_start().min_h(px(LINE_HEIGHT));
+                let mut row = self.repl_menu_row(index, false, cx).flex().items_start().min_h(px(look.line_height));
                 if *count > 1 {
                     row = row.child(div().flex_none().mr(px(6.)).px(px(4.)).rounded(px(8.)).bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(count.to_string()));
                 }
                 let text = SharedString::from(text);
                 let styled = StyledText::new(text.clone()).with_highlights(highlights);
                 let selection = self.selectable_text_at(REPL_TEXTS, first_text, styled.layout(), text, "\n");
-                row = row.child(div().relative().flex_1().min_w_0().text_color(severity_color(*severity)).whitespace_normal().child(selection).child(styled));
+                let output = div().relative().text_color(severity_color(*severity));
+                let output = if look.word_wrap { output.flex_1().min_w_0().whitespace_normal() } else { output.flex_none().whitespace_nowrap() };
+                row = row.child(output.child(selection).child(styled));
                 if let Some((path, line)) = source {
                     let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                     let (path, line) = (std::path::PathBuf::from(path), *line as usize);
@@ -876,18 +898,18 @@ impl Workbench {
                 if variable.name.is_empty() {
                     label = label.text_color(severity_color(*severity));
                 }
-                self.repl_menu_row(index, false, cx).flex().min_h(px(LINE_HEIGHT)).child(self.icon(if variable.has_children() { "chevron-right" } else { "blank" }, 16., 16., self.foreground_or("icon.foreground"))).child(label)
+                self.repl_menu_row(index, false, cx).flex().min_h(px(look.line_height)).child(self.icon(if variable.has_children() { "chevron-right" } else { "blank" }, 16., 16., self.foreground_or("icon.foreground"))).child(label)
             }
             ReplElement::Evaluation { input, result, .. } => {
                 let icon = self.foreground_or("icon.foreground");
                 let input = truncate_long_lines(input, MAX_LINE_RENDER_LENGTH);
                 let styled = self.repl_input_label(&input);
                 let selection = self.selectable_text_at(REPL_TEXTS, first_text, styled.layout(), input.into_owned().into(), "\n");
-                let input_row = self.repl_menu_row(index, false, cx).flex().items_center().min_h(px(LINE_HEIGHT)).child(self.icon("arrow-small-right", 16., 16., icon)).child(div().relative().child(selection).child(styled));
+                let input_row = self.repl_menu_row(index, false, cx).flex().items_center().min_h(px(look.line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(div().relative().child(selection).child(styled));
                 let mut rows = div().flex().flex_col().child(input_row);
                 if let Some(result) = result {
                     let shown = Variable { name: String::new(), ..result.clone() };
-                    rows = rows.child(self.repl_menu_row(index, true, cx).flex().items_center().min_h(px(LINE_HEIGHT)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label_in(&shown, &[], None, Some((REPL_TEXTS, first_text + 1)))));
+                    rows = rows.child(self.repl_menu_row(index, true, cx).flex().items_center().min_h(px(look.line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label_in(&shown, &[], None, Some((REPL_TEXTS, first_text + 1)))));
                 }
                 rows
             }
@@ -1032,9 +1054,9 @@ fn repl_shape(element: &ReplElement) -> ReplShape {
 }
 
 /// replViewer.ts `ReplDelegate.estimateHeight`, for the characters that fit `width` where upstream takes 70 a line.
-fn estimated_height(element: &ReplElement, width: f32) -> f32 {
+fn estimated_height(element: &ReplElement, width: f32, look: ReplLook) -> f32 {
     // Before the first layout there is no width.
-    let line_length = if width > 0. { (width / CHAR_WIDTH).floor().max(1.) } else { f32::INFINITY };
+    let line_length = if width > 0. && look.word_wrap { (width / (CHAR_WIDTH * look.font_size)).floor().max(1.) } else { f32::INFINITY };
     let wrapped_lines = |text: &str| -> f32 {
         let text = strip_ansi(text.strip_suffix('\n').unwrap_or(text));
         text.split('\n').map(|line| (line.chars().count().min(MAX_LINE_RENDER_LENGTH) as f32 / line_length).ceil().max(1.)).sum()
@@ -1045,7 +1067,22 @@ fn estimated_height(element: &ReplElement, width: f32) -> f32 {
         ReplElement::Evaluation { input, result: None, .. } => wrapped_lines(input),
         ReplElement::Evaluation { input, result: Some(_), .. } => wrapped_lines(input) + 1.,
     };
-    lines * LINE_HEIGHT
+    lines * look.line_height
+}
+
+/// The width of an element's longest line, with room for the icon, the count badge and the source link.
+fn estimated_width(element: &ReplElement, look: ReplLook) -> f32 {
+    let columns = |text: &str| text.split('\n').map(|line| line.chars().take(MAX_LINE_RENDER_LENGTH).fold(0, |columns, ch| columns + crate::editor::char_columns(ch, columns, 8))).max().unwrap_or(0);
+    let source = match element {
+        ReplElement::Output { source: Some((path, line)), .. } => columns(path.rsplit('/').next().unwrap_or_default()) + line.to_string().len() + 1,
+        _ => 0,
+    };
+    let texts = repl_element_texts(element);
+    let text = match element {
+        ReplElement::Evaluation { .. } => texts.iter().map(|(text, _)| columns(text)).max().unwrap_or(0),
+        _ => texts.iter().map(|(text, _)| columns(text)).sum(),
+    };
+    (text + source) as f32 * CHAR_WIDTH * look.font_size + 48.
 }
 
 /// The texts `repl_element` draws, each with what a copy puts before it.
@@ -1132,6 +1169,9 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+
+    /// 1.4 times the default font size, rounded.
+    const LINE_HEIGHT: f32 = 17.;
 
     #[gpui::test]
     fn output_draws_its_sgr_styles_with_the_themes_ansi_colors(cx: &mut TestAppContext) {
@@ -1867,5 +1907,55 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(row(0, cx).is_none() && row(1, cx).is_some());
+    }
+
+    fn set(workbench: &Workbench, settings: &[(&str, Value)]) {
+        let mut user = config::model::ConfigurationModel::default();
+        for (key, value) in settings {
+            user.set_value(key, value.clone());
+        }
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+    }
+
+    /// repl.ts `ReplOptions`, and its tree's `horizontalScrolling: !wordWrap`.
+    #[gpui::test]
+    fn the_font_line_height_and_word_wrap_settings_lay_out_the_rows(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.repl = vec![output("s", &("word ".repeat(200) + "\n")), output("s", "next\n")];
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.open_debug_console(true, window, cx);
+        });
+        let mut sizes = |settings: &[(&str, Value)]| {
+            workbench.update(cx, |workbench, cx| {
+                set(workbench, settings);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let scroll = workbench.read_with(cx, |workbench, _| f32::from(workbench.debug_console.scroll.max_offset().x));
+            (row(0, cx).expect("drawn").size, row(1, cx).expect("drawn").size, scroll)
+        };
+        assert_eq!(sizes(&[("debug.console.fontSize", json!(20))]).1.height, px(28.));
+        assert_eq!(sizes(&[("debug.console.fontSize", json!(20)), ("debug.console.lineHeight", json!(40))]).1.height, px(40.));
+        let (long, _, scroll) = sizes(&[]);
+        assert!(long.height > px(LINE_HEIGHT) && long.width <= px(1024.) && scroll == 0., "{long:?} {scroll}");
+        let (long, _, scroll) = sizes(&[("debug.console.wordWrap", json!(false))]);
+        assert!(long.height == px(LINE_HEIGHT) && long.width > px(1024.) && scroll > 0., "{long:?} {scroll}");
+    }
+
+    /// debugService.ts `onDidEndSession`: `debug.console.closeOnEnd` waits for the last session.
+    #[gpui::test]
+    fn the_console_closes_with_the_last_session(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            set(workbench, &[("debug.console.closeOnEnd", json!(true))]);
+            workbench.debug.sessions = vec![session("a", None, "separate"), session("b", None, "separate")];
+            workbench.open_debug_console(false, window, cx);
+            workbench.session_ended("a", window, cx);
+            assert!(workbench.debug_console_visible());
+            workbench.session_ended("b", window, cx);
+            assert!(!workbench.debug_console_visible());
+        });
     }
 }
