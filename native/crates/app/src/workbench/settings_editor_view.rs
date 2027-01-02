@@ -107,7 +107,7 @@ pub struct SettingsEditor {
     control_focus: FocusHandle,
     tree_focus: FocusHandle,
     toc_focus: FocusHandle,
-    /// settingsEditor2.ts `_currentFocusContext`: the search, control, tree or TOC focused last.
+    /// settingsEditor2.ts `_currentFocusContext`: the search, control, list, tree or TOC focused last.
     last_focus: Option<FocusHandle>,
     pub(super) modal_focus: FocusHandle,
     pub(super) tree: ListState,
@@ -562,9 +562,12 @@ impl Workbench {
     /// settingsEditor2.ts `focus`: the part focused last, at first the search.
     pub(super) fn focus_settings_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &self.settings_editor;
-        match editor.last_focus.clone().filter(|focus| *focus != editor.search_focus && (*focus != editor.value_focus || editor.value.is_some())) {
+        let closed = |focus: &FocusHandle| *focus == editor.value_focus && editor.value.is_none() || editor.list.is_closed(focus);
+        let settled = editor.searching.is_none();
+        match editor.last_focus.clone().filter(|focus| *focus != editor.search_focus && !closed(focus)) {
             Some(focus) => window.focus(&focus, cx),
-            None => self.focus_settings_search(false, window, cx),
+            // `focusSearch` keeps the caret while the user is still searching.
+            None => self.focus_settings_search(settled, window, cx),
         }
     }
 
@@ -966,7 +969,7 @@ impl Workbench {
     pub(super) fn settings_editor_pane(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let editor = &self.settings_editor;
         let parts = [&editor.search_focus, &editor.value_focus, &editor.control_focus, &editor.tree_focus, &editor.toc_focus];
-        let focused = parts.into_iter().find(|focus| focus.is_focused(window)).cloned();
+        let focused = parts.into_iter().chain(editor.list.parts()).find(|focus| focus.is_focused(window)).cloned();
         if focused.is_some() {
             self.settings_editor.last_focus = focused;
         }

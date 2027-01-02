@@ -251,6 +251,35 @@ fn typed_at_opens_the_search_suggestions_and_enter_inserts_the_selected_one(cx: 
     assert_eq!(search(&workbench, cx), "font @feature:chat @:", "escape closes the widget before it clears the search");
 }
 
+/// settingsEditor2.ts `focus`: a list control gets the focus back, its inputs only while the row is edited, and a
+/// settled search is selected.
+#[gpui::test]
+fn focusing_settings_again_restores_the_list_or_selects_the_search(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    let refocus = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            window.blur(cx);
+            workbench.focus_settings_editor(window, cx);
+            let editor = &workbench.settings_editor;
+            let focused = [&editor.search_focus, &editor.list.focus, &editor.list.key_focus].map(|focus| focus.is_focused(window));
+            (focused.iter().position(|focused| *focused), editor.search.selected_text())
+        })
+    };
+    cx.simulate_input("files.exclude");
+    assert_eq!(refocus(cx), (Some(0), String::new()), "still searching");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    assert_eq!(refocus(cx), (Some(0), "files.exclude".to_owned()));
+    let index = workbench.read_with(cx, |workbench, _| workbench.settings_editor.model.settings.iter().position(|setting| setting.key == "files.exclude").expect("the setting"));
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_list_widget(index, window, cx));
+    assert_eq!(refocus(cx).0, Some(1));
+    workbench.update_in(cx, |workbench, window, cx| workbench.start_list_edit(index, Some(0), window, cx));
+    assert_eq!(refocus(cx).0, Some(2));
+    workbench.update(cx, |workbench, _| workbench.settings_editor.list.reset());
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_settings_editor(window, cx));
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.settings_editor.search_focus.is_focused(window)));
+}
+
 /// settingsWidgets.ts rows use `setupDelayedHover`: Cmd+K Cmd+I on the focused row shows its hover focused, without
 /// trapFocus, so Tab hides it and Escape leaves the focus nowhere. The command runs directly: modalEditorPart.ts
 /// keeps its key from a modal editor unless `workbench.editor.useModal` is `all`.
