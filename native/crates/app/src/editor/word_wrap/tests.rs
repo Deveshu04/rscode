@@ -694,6 +694,9 @@ fn sticky_tab_stops_follow_the_view_line() {
     let injected = |owner| InjectedText { position: Position::new(0, 2), columns: 4., content: "hint".into(), wrap: WrapWidth::Chars, owner, id: 0, at_range_start: false };
     hinted.set_injected_text(InjectionOwner::DecorationContent, vec![injected(InjectionOwner::DecorationContent)]);
     assert_eq!([moved(hinted, 4, true), moved(hinted, 8, false)], [8, 4]);
+    // The first line of a ghost text that starts with a line break.
+    hinted.set_injected_text(InjectionOwner::GhostText, vec![InjectedText { columns: 0., content: "".into(), ..injected(InjectionOwner::GhostText) }]);
+    assert_eq!([moved(hinted, 4, true), moved(hinted, 8, false)], [8, 4]);
     hinted.set_injected_text(InjectionOwner::InlayHint, vec![injected(InjectionOwner::InlayHint)]);
     assert_eq!([moved(hinted, 4, true), moved(hinted, 8, false)], [5, 7]);
     assert_eq!(hinted.tab_stop(Position::new(0, 5), crate::editor::TabStop::Nearest), None);

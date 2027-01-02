@@ -295,7 +295,7 @@ impl OpenEditor {
         if !segment.last && position.column >= segment.end {
             return None;
         }
-        let limit = self.injected_text_on(position.line).iter().find(|injection| injection.owner != InjectionOwner::DecorationContent).map_or(segment.end, |injection| injection.position.column.min(segment.end));
+        let limit = self.injected_text_on(position.line).iter().find(|injection| injection.owner != InjectionOwner::DecorationContent && !injection.content.is_empty()).map_or(segment.end, |injection| injection.position.column.min(segment.end));
         let document = self.document();
         cursor::tab_stop_column(&document.lines[position.line], limit, position.column, document.indentation.tab_size, direction).map(|column| Position::new(position.line, column))
     }
