@@ -93,23 +93,21 @@ fn an_active_debug_session_asks_before_the_shutdown(cx: &mut TestAppContext) {
             session.parent = parent.map(str::to_owned);
             workbench.debug.sessions = vec![session];
         });
-        assert_eq!(quit(&workbench, cx), quits, "{confirm} {parent:?}");
         if quits {
+            assert!(quit(&workbench, cx), "{confirm} {parent:?}");
             continue;
         }
-        let answer = |button: usize, cx: &mut VisualTestContext| {
-            assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+        for (button, quits) in [(1, false), (0, true)] {
+            let shut_down = Rc::new(Cell::new(false));
+            let done = shut_down.clone();
+            workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true)));
+            cx.run_until_parked();
+            assert_eq!((workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), shut_down.get()), (1, false));
             workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
             cx.run_until_parked();
-        };
-        answer(1, cx);
-        assert!(!workbench.read_with(cx, |workbench, _| workbench.lifecycle.shutting_down), "Cancel ends the shutdown");
-        let shut_down = Rc::new(Cell::new(false));
-        let done = shut_down.clone();
-        workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true)));
-        cx.run_until_parked();
-        answer(0, cx);
-        assert!(shut_down.get(), "Stop Debugging lets it go on");
+            assert_eq!(shut_down.get(), quits, "button {button}");
+            assert!(!workbench.read_with(cx, |workbench, _| workbench.lifecycle.shutting_down));
+        }
     }
 }
 
