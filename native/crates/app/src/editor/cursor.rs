@@ -140,7 +140,7 @@ pub enum TabStop {
 /// line's first `limit` chars, or `None` outside it and next to a partial indent.
 pub fn tab_stop_column(line: &str, limit: usize, column: usize, tab_size: usize, direction: TabStop) -> Option<usize> {
     let mut visible = vec![0];
-    for c in line.chars().take(limit).take_while(|&c| c == ' ' || c == '\t') {
+    for c in line.chars().take(limit.min(column + tab_size)).take_while(|&c| c == ' ' || c == '\t') {
         visible.push(next_visible_column(c, visible[visible.len() - 1], tab_size));
     }
     let past_stop = visible.get(column)? % tab_size;
