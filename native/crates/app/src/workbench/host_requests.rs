@@ -1028,18 +1028,19 @@ impl Workbench {
     /// detect them again from the text), then the code editor's `cursorStyle` and `lineNumbers`.
     pub(crate) fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
+        // model.ts `TextModelResolvedOptions`: `Math.max(1, src.tabSize | 0)`.
+        let tab_size = options["tabSize"].as_u64().map(|size| (size as i32).max(1) as usize);
         if options["tabSize"] == json!("auto") || options["insertSpaces"] == json!("auto") {
             let created = creation_options(&self.settings.lock().unwrap().configuration, &editor.document().path, &editor.document().language_id);
             let insert_spaces = options["insertSpaces"].as_bool().unwrap_or(created.insert_spaces);
-            let tab_size = options["tabSize"].as_u64().map_or(created.tab_size, |size| size as usize);
-            editor.detect_indentation(insert_spaces, tab_size);
+            editor.detect_indentation(insert_spaces, tab_size.unwrap_or(created.tab_size));
         } else {
             let mut indentation = editor.document().indentation;
             if let Some(insert_spaces) = options["insertSpaces"].as_bool() {
                 indentation.insert_spaces = insert_spaces;
             }
-            if let Some(tab_size) = options["tabSize"].as_u64() {
-                indentation.tab_size = tab_size as usize;
+            if let Some(tab_size) = tab_size {
+                indentation.tab_size = tab_size;
             }
             match &options["indentSize"] {
                 Value::Number(size) => indentation.indent_size = size.as_u64().map(|size| size as usize),
