@@ -564,7 +564,9 @@ impl Workbench {
         let editor = &self.settings_editor;
         let closed = |focus: &FocusHandle| *focus == editor.value_focus && editor.value.is_none() || editor.list.is_closed(focus);
         let settled = editor.searching.is_none();
-        match editor.last_focus.clone().filter(|focus| *focus != editor.search_focus && !closed(focus)) {
+        // Without results only the search draws.
+        let no_results = editor.results.as_ref().is_some_and(Vec::is_empty);
+        match editor.last_focus.clone().filter(|focus| !no_results && *focus != editor.search_focus && !closed(focus)) {
             Some(focus) => window.focus(&focus, cx),
             // `focusSearch` keeps the caret while the user is still searching.
             None => self.focus_settings_search(settled, window, cx),
@@ -792,6 +794,7 @@ impl Workbench {
         editor.target = target;
         editor.folder = folder;
         editor.value = None;
+        editor.list.reset();
         self.refresh_settings_model(true, false);
         self.render_settings(cx);
     }

@@ -252,7 +252,7 @@ fn typed_at_opens_the_search_suggestions_and_enter_inserts_the_selected_one(cx: 
 }
 
 /// settingsEditor2.ts `focus`: a list control gets the focus back, its inputs only while the row is edited, and a
-/// settled search is selected.
+/// settled search is selected. A part that no longer draws gives the focus to the search.
 #[gpui::test]
 fn focusing_settings_again_restores_the_list_or_selects_the_search(cx: &mut TestAppContext) {
     let (workbench, cx) = settings_editor_window(cx);
@@ -275,9 +275,18 @@ fn focusing_settings_again_restores_the_list_or_selects_the_search(cx: &mut Test
     assert_eq!(refocus(cx).0, Some(1));
     workbench.update_in(cx, |workbench, window, cx| workbench.start_list_edit(index, Some(0), window, cx));
     assert_eq!(refocus(cx).0, Some(2));
-    workbench.update(cx, |workbench, _| workbench.settings_editor.list.reset());
-    workbench.update_in(cx, |workbench, window, cx| workbench.focus_settings_editor(window, cx));
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.settings_editor.search_focus.is_focused(window)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.set_settings_target(Target::UserLocal, None, cx);
+        workbench.focus_settings_editor(window, cx);
+        assert!(workbench.settings_editor.search_focus.is_focused(window), "another target");
+        workbench.focus_settings_tree(Some(0), window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings_editor.results = Some(Vec::new());
+        workbench.focus_settings_editor(window, cx);
+        assert!(workbench.settings_editor.search_focus.is_focused(window), "no results");
+    });
 }
 
 /// settingsWidgets.ts rows use `setupDelayedHover`: Cmd+K Cmd+I on the focused row shows its hover focused, without
