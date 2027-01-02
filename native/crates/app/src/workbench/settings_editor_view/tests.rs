@@ -289,6 +289,25 @@ fn focusing_settings_again_restores_the_list_or_selects_the_search(cx: &mut Test
     });
 }
 
+/// The narrow layout has no TOC, so the focus does not go back to it.
+#[gpui::test]
+fn a_narrow_settings_editor_does_not_focus_its_hidden_toc(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    for (width, toc) in [(1400., true), (600., false)] {
+        cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("settings.action.focusTOC", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        workbench.update_in(cx, |_, window, cx| window.blur(cx));
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.focus_settings_editor(window, cx);
+            let editor = &workbench.settings_editor;
+            assert_eq!((editor.toc_focus.is_focused(window), editor.search_focus.is_focused(window)), (toc, !toc), "{width}");
+        });
+    }
+}
+
 /// settingsWidgets.ts rows use `setupDelayedHover`: Cmd+K Cmd+I on the focused row shows its hover focused, without
 /// trapFocus, so Tab hides it and Escape leaves the focus nowhere. The command runs directly: modalEditorPart.ts
 /// keeps its key from a modal editor unless `workbench.editor.useModal` is `all`.

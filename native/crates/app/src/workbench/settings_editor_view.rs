@@ -977,6 +977,9 @@ impl Workbench {
             self.settings_editor.last_focus = focused;
         }
         let narrow = width < NARROW_TOTAL_WIDTH;
+        if narrow && self.settings_editor.last_focus.as_ref() == Some(&self.settings_editor.toc_focus) {
+            self.settings_editor.last_focus = None;
+        }
         let body_width = width.min(1400.);
         let no_results = self.settings_editor.results.as_ref().is_some_and(Vec::is_empty);
         let body = if no_results {

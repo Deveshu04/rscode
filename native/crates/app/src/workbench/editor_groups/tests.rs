@@ -494,10 +494,17 @@ fn a_press_on_an_empty_group_focuses_it(cx: &mut TestAppContext) {
         run(&workbench, "workbench.actions.view.problems", cx);
         let focused = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.focused_part(window, cx));
         assert_eq!(focused(cx), Some(FocusPart::Panel));
+        workbench.update(cx, |workbench, cx| {
+            workbench.theme.set_customizations(&json!({ "editorGroup.focusedEmptyBorder": "#FF0000" }), &json!({}));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("empty-group-focus-outline").is_none());
         let part = cx.debug_bounds("editor-part").expect("drawn");
         cx.simulate_click(gpui::point(part.right() - gpui::px(20.), part.bottom() - gpui::px(20.)), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+        assert_eq!(cx.debug_bounds("empty-group-focus-outline").is_some(), split);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
