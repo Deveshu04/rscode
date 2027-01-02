@@ -306,7 +306,6 @@ impl Workbench {
             cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().child(self.icon("debug-stackframe-dot", 16., 16., self.color(color))));
         }
         let uri = editor.document().uri();
-        let middle_uri = uri.clone();
         let hover_uri = uri_string.clone();
         cell.cursor_pointer()
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
@@ -318,22 +317,18 @@ impl Workbench {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
+            // One listener for all buttons: every line in view makes its own on each frame.
+            .on_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 // macOS takes Ctrl+click for a right click, which editorLineNumberMenu.ts `doShow` handles.
-                if event.modifiers.control {
-                    workbench.show_line_number_context_menu(index, event.position, false, window, cx);
+                let menu = event.button == MouseButton::Right || event.button == MouseButton::Left && event.modifiers.control;
+                if !menu && !matches!(event.button, MouseButton::Left | MouseButton::Middle) {
                     return;
                 }
-                workbench.glyph_margin_clicked(&uri, line, event, window, cx);
-            }))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.glyph_margin_clicked(&middle_uri, line, event, window, cx);
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                workbench.show_line_number_context_menu(index, event.position, false, window, cx);
+                match menu {
+                    true => workbench.show_line_number_context_menu(index, event.position, false, window, cx),
+                    false => workbench.glyph_margin_clicked(&uri, line, event, window, cx),
+                }
             }))
             .into_any_element()
     }
