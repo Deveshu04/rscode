@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::editor::edit::tests::editor;
+use crate::editor::injected_text::{InjectionOwner, WrapWidth};
 use crate::editor::{LINE_HEIGHT, Selection};
 
 const TEXT: &str = "    \tMy First Line\t \n\tMy Second Line\n    Third Line🐶\n\n1";
@@ -61,6 +62,29 @@ fn moves_by_characters_and_half_lines() {
             ((3, 17), json!({ "to": "left", "value": 2 }), (3, 15)),
         ],
     );
+}
+
+#[test]
+fn a_negative_count_keeps_the_edge_a_selection_collapses_to() {
+    for (to, head) in [("right", 5), ("left", 2)] {
+        let mut editor = editor("abcdef", "\n");
+        editor.set_selections(vec![Selection { anchor: Position::new(0, 2), head: Position::new(0, 5) }]);
+        run(&mut editor, json!({ "to": to, "value": -1 }));
+        assert_eq!(editor.selections, [Selection::caret(Position::new(0, head))], "{to}");
+    }
+}
+
+/// viewModelLines.ts `getLineFirstNonWhitespaceColumn` reads the view line with its injected text.
+#[test]
+fn a_line_with_only_injected_text_is_blank_by_model_lines_alone() {
+    let mut editor = editor("a\n\nb\n\nc", "\n");
+    let hint = InjectedText { position: Position::new(1, 0), columns: 4., content: "hint".into(), wrap: WrapWidth::Fixed, owner: InjectionOwner::InlayHint, id: 0, at_range_start: false };
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![hint]);
+    run(&mut editor, json!({ "to": "nextBlankLine", "by": "wrappedLine" }));
+    assert_eq!(head(&editor), (4, 1));
+    move_to(&mut editor, (1, 1));
+    run(&mut editor, json!({ "to": "nextBlankLine" }));
+    assert_eq!(head(&editor), (2, 1));
 }
 
 #[test]

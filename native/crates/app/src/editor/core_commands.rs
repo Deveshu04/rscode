@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::cursor::{self, Position};
 use super::edit::{char_column, utf16_column};
+use super::injected_text::InjectedText;
 use super::word_wrap::Segment;
 use super::{OpenEditor, Viewport, folding};
 
@@ -141,9 +142,9 @@ impl OpenEditor {
         let cursors = 0..self.selections.len();
         let moves = match to {
             MoveTo::Left | MoveTo::Right if by == Some(MoveBy::HalfLine) => {
-                return self.move_horizontally_by(to == MoveTo::Right, select, |editor, index| (editor.segment_length(editor.head_segment(index)) + 1) / 2);
+                return self.move_horizontally_by(to == MoveTo::Right, to == MoveTo::Right, select, |editor, index| (editor.segment_length(editor.head_segment(index)) + 1) / 2);
             }
-            MoveTo::Left | MoveTo::Right => return self.move_horizontally_by(forward, select, |_, _| count),
+            MoveTo::Left | MoveTo::Right => return self.move_horizontally_by(forward, to == MoveTo::Right, select, |_, _| count),
             MoveTo::Up | MoveTo::Down => match by {
                 Some(MoveBy::WrappedLine) => return self.move_vertically(forward, select, count),
                 Some(MoveBy::FoldedLine) => cursors.map(|index| self.move_by_folded_lines(index, to == MoveTo::Down, select, value)).collect(),
@@ -311,7 +312,9 @@ impl OpenEditor {
                     LINE_SCANS.set(LINE_SCANS.get() + 1);
                     blanks = (line, document.lines[line].chars().map(is_blank_char).collect());
                 }
-                blanks.1[start..end.unwrap_or(blanks.1.len())].iter().all(|blank| *blank)
+                let end = end.unwrap_or(blanks.1.len());
+                let injected = |injection: &InjectedText| injection.position.line == line && (start..=end).contains(&injection.position.column) && !injection.content.chars().all(is_blank_char);
+                blanks.1[start..end].iter().all(|blank| *blank) && !self.injected_text.iter().any(injected)
             };
             let segment = self.segment(find_blank_line(self.head_view_line(index), self.view_line_count(), next, blank));
             return Position::new(segment.line, segment.start);
