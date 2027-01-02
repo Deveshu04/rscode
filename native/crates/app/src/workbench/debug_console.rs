@@ -115,8 +115,6 @@ struct ReplRows {
     /// What it holds for: `debug.repl_removals`, the width of the rows, the filter query and the look.
     key: (usize, f32, String, ReplLook),
     rows: Vec<ReplRow>,
-    /// The widest row laid out without word wrap.
-    drawn_width: f32,
 }
 
 struct ReplRow {
@@ -124,7 +122,7 @@ struct ReplRow {
     passes_filter: bool,
     /// As last laid out, else estimated.
     height: f32,
-    /// Estimated, for the scroll width without word wrap.
+    /// As laid out when that is wider than the rows were, else estimated: the scroll width without word wrap.
     width: f32,
 }
 
@@ -368,7 +366,7 @@ impl Workbench {
         let width = f32::from(console.scroll.bounds().size.width) - 2. * TREE_PADDING;
         let mut known = console.rows.borrow_mut();
         if (known.key.0, known.key.1, known.key.2.as_str(), known.key.3) != (self.debug.repl_removals, width, console.filter_query.as_str(), look) {
-            *known = ReplRows { key: (self.debug.repl_removals, width, console.filter_query.clone(), look), ..Default::default() };
+            *known = ReplRows { key: (self.debug.repl_removals, width, console.filter_query.clone(), look), rows: Vec::new() };
         }
         let filter = parse_repl_filter(&console.filter_query);
         for (index, element) in self.debug.repl.iter().enumerate() {
@@ -684,7 +682,7 @@ impl Workbench {
     fn repl_tree_rows(&self, rows: &[usize], at_bottom: bool, padding_top: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let scroll = &self.debug_console.scroll;
         let look = self.repl_look();
-        let (mut total, mut width) = (0., self.debug_console.rows.borrow().drawn_width);
+        let (mut total, mut width) = (0., 0_f32);
         let mut tops = Vec::with_capacity(rows.len());
         for &index in rows {
             tops.push(total);
@@ -705,20 +703,22 @@ impl Workbench {
         let end = tops.partition_point(|top| *top < scroll_top + height);
         let fixed = tops.partition_point(|top| *top < scroll_top).min(end);
         let fixed_top = tops.get(fixed).copied().unwrap_or(total);
-        let above = self.repl_row_box(&rows[first..fixed], true, look, cx).bottom(px(total - fixed_top));
-        let below = self.repl_row_box(&rows[fixed..end], false, look, cx).top(px(fixed_top));
+        let above = self.repl_row_box(&rows[first..fixed], true, width, look, cx).bottom(px(total - fixed_top));
+        let below = self.repl_row_box(&rows[fixed..end], false, width, look, cx).top(px(fixed_top));
         div().relative().h(px(total)).when(!look.word_wrap, |rows| rows.min_w_full().w(px(width))).child(above).child(below)
     }
 
     /// The rows one under the other, noting their heights once laid out. Those `above` the fixed place take the scroll
     /// position along, so the next draw shows the same rows.
-    fn repl_row_box(&self, rows: &[usize], above: bool, look: ReplLook, cx: &mut Context<Self>) -> Div {
+    fn repl_row_box(&self, rows: &[usize], above: bool, width: f32, look: ReplLook, cx: &mut Context<Self>) -> Div {
         let (known, scroll, indices) = (self.debug_console.rows.clone(), self.debug_console.scroll.clone(), rows.to_vec());
+        let box_width = width.max(known.borrow().key.1);
         div()
             .absolute()
             .left_0()
-            .map(|rows| if look.word_wrap { rows.right_0() } else { rows.min_w_full() })
-            .children(rows.iter().map(|&index| self.repl_element(index, &self.debug.repl[index], look, cx).debug_selector(move || format!("repl-element-{index}"))))
+            .right_0()
+            .when(!look.word_wrap, |rows| rows.flex().flex_col().items_start())
+            .children(rows.iter().map(|&index| self.repl_element(index, &self.debug.repl[index], look, cx).when(!look.word_wrap, |row| row.flex_none().min_w_full()).debug_selector(move || format!("repl-element-{index}"))))
             .on_children_prepainted(move |bounds, window, cx| {
                 let (mut grown, mut changed) = (0., false);
                 for (&index, bounds) in indices.iter().zip(&bounds) {
@@ -730,12 +730,10 @@ impl Workbench {
                         grown += difference;
                         changed = true;
                     }
-                }
-                // Every row is as wide as the widest one.
-                let width = bounds.first().map_or(0., |bounds| f32::from(bounds.size.width));
-                if !look.word_wrap && width > known.borrow().drawn_width + 0.5 {
-                    known.borrow_mut().drawn_width = width;
-                    changed = true;
+                    if !look.word_wrap && f32::from(bounds.size.width) > box_width + 1. {
+                        row.width = bounds.size.width.into();
+                        changed = true;
+                    }
                 }
                 if !changed {
                     return;
@@ -895,7 +893,7 @@ impl Workbench {
                 let selection = self.selectable_text_at(REPL_TEXTS, first_text, styled.layout(), text, "\n");
                 let output = div().relative().text_color(severity_color(*severity));
                 let output = if look.word_wrap { output.flex_1().min_w_0().whitespace_normal() } else { output.flex_none().whitespace_nowrap() };
-                row = row.child(output.child(selection).child(styled));
+                row = row.child(output.debug_selector(move || format!("repl-output-{index}")).child(selection).child(styled));
                 if let Some((path, line)) = source {
                     let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                     let (path, line) = (std::path::PathBuf::from(path), *line as usize);
@@ -1270,30 +1268,39 @@ mod tests {
         });
     }
 
-    /// The estimate stands in for what the font draws, so a row wider than it still scrolls to its end.
+    /// The estimate stands in for what the font draws: a row wider than it, as of bold text, still scrolls to its last
+    /// character, and another session's rows do not keep its width.
     #[gpui::test]
     fn a_row_wider_than_its_estimate_scrolls_to_its_end(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
         cx.simulate_resize(gpui::size(px(1024.), px(768.)));
         workbench.update_in(cx, |workbench, window, cx| {
             set(workbench, &[("debug.console.wordWrap", json!(false))]);
-            workbench.debug.repl = vec![output("s", &("word ".repeat(200) + "\n"))];
+            workbench.debug.repl = vec![output("s", &format!("\u{1b}[1m{}\u{1b}[0m\n", "W".repeat(1000))), output("t", "short\n")];
             workbench.debug_console.selected_session = Some("s".into());
             workbench.open_debug_console(true, window, cx);
         });
         cx.run_until_parked();
-        let drawn = workbench.update(cx, |workbench, cx| {
-            let mut known = workbench.debug_console.rows.borrow_mut();
-            known.rows[0].width = 0.;
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.rows.borrow_mut().rows[0].width = 0.;
             cx.notify();
-            std::mem::take(&mut known.drawn_width)
         });
         cx.run_until_parked();
-        workbench.read_with(cx, |workbench, _| {
-            let measured = workbench.debug_console.rows.borrow().drawn_width;
-            assert!(measured > 1024. && measured <= drawn, "{measured} of {drawn}");
-            assert!(f32::from(workbench.debug_console.scroll.max_offset().x) > 0.);
+        workbench.update(cx, |workbench, cx| {
+            let scroll = &workbench.debug_console.scroll;
+            scroll.set_offset(point(-scroll.max_offset().x, scroll.offset().y));
+            cx.notify();
         });
+        cx.run_until_parked();
+        let view = workbench.read_with(cx, |workbench, _| workbench.debug_console.scroll.bounds());
+        let text = cx.debug_bounds("repl-output-0").expect("drawn");
+        assert!(text.size.width > view.size.width && text.right() <= view.right(), "{text:?} in {view:?}");
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.selected_session = Some("t".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_console.scroll.max_offset().x), px(0.));
     }
 
     #[gpui::test]
