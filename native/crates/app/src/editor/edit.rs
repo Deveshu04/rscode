@@ -264,11 +264,11 @@ impl OpenEditor {
         for (index, &selection) in self.selections.iter().enumerate() {
             let lines = &self.document().lines;
             let edge_past = |edge: Position| if edge == selection.head { self.head_past_injections(index) } else { 0 };
-            let stop = if self.tab_stops.sticky { self.tab_stop(selection.head, if right { TabStop::Right } else { TabStop::Left }) } else { None };
+            let stop = |direction| self.tab_stops.sticky.then(|| self.tab_stop(selection.head, direction)).flatten();
             let (head, past) = match (select || selection.is_empty(), right) {
                 (true, false) if selection.head == Position::default() => (selection.head, 0),
-                (true, false) => (stop.unwrap_or_else(|| cursor::left(lines, selection.head)), usize::MAX),
-                (true, true) => (stop.unwrap_or_else(|| cursor::right(lines, selection.head)), usize::MAX),
+                (true, false) => (stop(TabStop::Left).unwrap_or_else(|| cursor::left(lines, selection.head)), usize::MAX),
+                (true, true) => (stop(TabStop::Right).unwrap_or_else(|| cursor::right(lines, selection.head)), usize::MAX),
                 (false, false) => (selection.start(), edge_past(selection.start())),
                 (false, true) => (selection.end(), edge_past(selection.end())),
             };
