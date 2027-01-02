@@ -594,8 +594,15 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.new", |workbench, _, window, cx| {
-            workbench.create_new_terminal(window, cx);
-            Outcome::done()
+            workbench.create_new_terminal(window, cx)
+        });
+        self.commands.register("workbench.action.terminal.newWithCwd", |workbench, args, window, cx| {
+            let cwd = args.first().map(|args| &args["cwd"]).filter(|cwd| cwd.as_str().is_some_and(|cwd| !cwd.is_empty()));
+            let cwd = cwd.map(|cwd| workbench.resolve_terminal_cwd(cwd));
+            if let Some(Err(error)) = cwd.as_deref().map(files::unc::check_unc_access) {
+                return Outcome::error(error.to_string());
+            }
+            workbench.create_terminal_at_default_location(cwd, window, cx)
         });
         self.commands.register("workbench.action.terminal.split", |workbench, args, window, cx| {
             // terminalService.ts `getInstanceHost`: TerminalLocation.Panel uses the group service.
@@ -603,8 +610,7 @@ impl Workbench {
                 let Some(parent) = workbench.terminal_view.group_active_instance_id() else { return Outcome::done() };
                 workbench.terminal_view.set_active(parent);
             }
-            workbench.create_terminal(None, true, window, cx);
-            Outcome::done()
+            workbench.create_terminal_with_cwd(None, true, None, window, cx)
         });
         self.commands.register("workbench.action.terminal.newWithProfile", |workbench, args, window, cx| {
             // `{ profileName, location? }` creates the named profile from `availableProfiles` (no contributed ones).
@@ -916,17 +922,17 @@ impl Workbench {
     /// `createTerminal`: a new group, or a pane after the active one with `split`; the split's cwd is its parent's
     /// (`terminal.integrated.splitCwd` inherited).
     pub(super) fn create_terminal(&mut self, profile: Option<Profile>, split: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.create_terminal_with_cwd(profile, split, None, window, cx);
+        drop(self.create_terminal_with_cwd(profile, split, None, window, cx));
     }
 
     /// `createTerminal({ config: { cwd } })` of externalTerminal.contribution.ts `openInIntegratedTerminal`.
     pub(super) fn create_terminal_in(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.create_terminal_with_cwd(None, false, Some(cwd), window, cx);
+        drop(self.create_terminal_with_cwd(None, false, Some(cwd), window, cx));
     }
 
     /// terminalActions.ts `createNewTerminal`: a workspace of several folders picks the cwd with `pickTerminalCwd`,
     /// and a canceled pick creates no terminal.
-    fn create_new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(workspace) = self.workspace().filter(|workspace| workspace.folders.len() > 1).cloned() else {
             return self.create_terminal_at_default_location(None, window, cx);
         };
@@ -949,24 +955,33 @@ impl Workbench {
         input.match_on_description = true;
         input.set_items(entries);
         let picked = self.choose(input, window, cx);
+        let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(index))) = picked.await else { return };
             let Some(pair) = index.as_u64().and_then(|index| pairs.into_iter().nth(index as usize)) else { return };
-            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.create_terminal_at_default_location(Some(pair.cwd), window, cx));
+            let created = workbench.update_in(cx, |workbench, window, cx| workbench.create_terminal_at_default_location(Some(pair.cwd), window, cx));
+            if let Ok(Outcome::Pending(created)) = created {
+                let _ = created.await;
+            }
+            let _ = sender.send(Ok(Value::Null));
         })
         .detach();
+        Outcome::Pending(receiver)
     }
 
     /// `createTerminal({ location: defaultLocation, cwd })`: terminalConfigurationService.ts `defaultLocation`, an
     /// editor for `terminal.integrated.defaultLocation: "editor"`, else the panel.
-    fn create_terminal_at_default_location(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_terminal_at_default_location(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if self.setting("terminal.integrated.defaultLocation") != "editor" {
             return self.create_terminal_with_cwd(None, false, cwd, window, cx);
         }
         match self.contributed_default_profile() {
             // TerminalLocation.Editor
-            Some(contributed) => self.create_contributed_terminal(contributed, json!(2), cwd, window, cx),
-            None => self.create_terminal_editor_in(None, cwd, super::terminal_editor::EditorTarget::Active, window, cx),
+            Some(contributed) => self.create_contributed_terminal(contributed, json!(2), cwd, true, window, cx),
+            None => {
+                self.create_terminal_editor_in(None, cwd, super::terminal_editor::EditorTarget::Active, window, cx);
+                Outcome::done()
+            }
         }
     }
 
@@ -987,13 +1002,13 @@ impl Workbench {
         Some(WorkspaceFolderCwdPair { folder: folder.clone(), cwd, is_absolute, is_overridden: true })
     }
 
-    fn create_terminal_with_cwd(&mut self, profile: Option<Profile>, split: bool, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_terminal_with_cwd(&mut self, profile: Option<Profile>, split: bool, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if profile.is_none()
             && let Some(contributed) = self.contributed_default_profile()
         {
             // TerminalLocation.Panel
             let location = if split && self.terminal_view.active_instance_id().is_some() { json!({ "splitActiveTerminal": true }) } else { json!(1) };
-            return self.create_contributed_terminal(contributed, location, cwd, window, cx);
+            return self.create_contributed_terminal(contributed, location, cwd, true, window, cx);
         }
         let profile = profile.unwrap_or_else(|| self.default_terminal_profile());
         let parent = self.terminal_view.active_instance_id().filter(|_| split);
@@ -1005,6 +1020,7 @@ impl Workbench {
         let launch = self.shell_launch_config(&profile, cwd);
         self.add_terminal(launch, parent, window, cx);
         self.show_terminal_tab(window, cx);
+        Outcome::done()
     }
 
     /// terminalService.ts `createTerminal` and terminalInstance.ts's process start: the instance joins a new group,
@@ -1136,8 +1152,8 @@ impl Workbench {
 
     /// terminalService.ts `createContributedTerminalProfile`: the extension activates on `onTerminalProfile:<id>`,
     /// then its provider creates the terminal through `$createContributedProfileTerminal`; the last panel terminal
-    /// becomes active after.
-    pub(super) fn create_contributed_terminal(&mut self, profile: ContributedProfile, location: Value, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// becomes active after. With `reveal`, `createTerminal`'s callers then show and focus the new terminal.
+    pub(super) fn create_contributed_terminal(&mut self, profile: ContributedProfile, location: Value, cwd: Option<PathBuf>, reveal: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let activation = self.host.activate_by_event(&format!("onTerminalProfile:{}", profile.id));
         // TerminalLocation.Editor, or `{ viewColumn }`
         let in_editor = location == 2 || !location["viewColumn"].is_null();
@@ -1148,37 +1164,71 @@ impl Workbench {
                 options[key] = json!(value);
             }
         }
+        let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let _ = activation.await;
-            let Ok(Some(answer)) = workbench.update(cx, |workbench, _| {
+            let Ok(answer) = workbench.update(cx, |workbench, _| {
                 let registered = workbench.terminal_view.host.profile_providers.iter().any(|(extension, id)| extension.eq_ignore_ascii_case(&profile.extension_id) && *id == profile.id);
-                if !registered {
-                    workbench.notify_error(format!("No terminal profile provider registered for id \"{}\"", profile.id));
-                    return None;
-                }
-                Some(workbench.host.call("ExtHostTerminalService", "$createContributedProfileTerminal", vec![json!(profile.id), options]))
+                registered.then(|| workbench.host.call("ExtHostTerminalService", "$createContributedProfileTerminal", vec![json!(profile.id), options]))
             }) else {
                 return;
             };
-            let answer = answer.await;
-            let _ = workbench.update(cx, |workbench, cx| {
-                if let Ok(Err(error)) = answer {
-                    workbench.notify_error(error["message"].as_str().unwrap_or_default());
-                    return;
+            let error = match answer {
+                Some(answer) => answer.await.ok().and_then(Result::err).map(|error| error["message"].as_str().unwrap_or_default().to_owned()),
+                None => Some(format!("No terminal profile provider registered for id \"{}\"", profile.id)),
+            };
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let created = error.is_none();
+                if let Some(error) = error {
+                    workbench.notify_error(error);
                 }
-                if let Some(&last) = workbench.terminal_view.group_instances().concat().last() {
-                    // The panel and the editors share a focus handle: `set_active` would send the keys of the terminal
-                    // editor to the panel.
-                    if in_editor {
-                        workbench.terminal_view.select_panel_instance(last);
-                    } else {
-                        workbench.terminal_view.set_active(last);
-                    }
-                    cx.notify();
+                if created || reveal {
+                    workbench.focus_contributed_terminal(in_editor, reveal, window, cx);
                 }
+                cx.notify();
             });
+            let _ = sender.send(Ok(Value::Null));
         })
         .detach();
+        Outcome::Pending(receiver)
+    }
+
+    /// The end of `createContributedTerminalProfile`, then with `reveal` terminalActions.ts `focusActiveTerminal` of
+    /// the last terminal in the panel or the editors, even after an error.
+    fn focus_contributed_terminal(&mut self, in_editor: bool, reveal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &mut self.terminal_view;
+        let last = view.group_instances().concat().last().copied();
+        if let Some(last) = last {
+            // The panel and the editors share a focus handle: `set_active` would send the keys of the terminal editor to
+            // the panel.
+            if in_editor {
+                view.select_panel_instance(last);
+            } else {
+                view.set_active(last);
+            }
+        }
+        if !reveal {
+            if !in_editor && last.is_some() && self.terminal_view_visible() {
+                window.focus(&self.terminal_view.focus, cx);
+            }
+            return;
+        }
+        let editor = view.editor_instances.last().copied().filter(|_| in_editor || last.is_none());
+        match (editor, last) {
+            (Some(id), _) => self.reveal_terminal_editor(id, false, window, cx),
+            (None, Some(_)) => self.show_terminal_tab(window, cx),
+            (None, None) => {}
+        }
+    }
+
+    /// `getCwd` of a launch's own `cwd`: its variables resolved against the last active local folder
+    /// (`getWorkspaceForTerminal`), or as it is when they fail to.
+    pub(super) fn resolve_terminal_cwd(&self, cwd: &Value) -> PathBuf {
+        let folders: Vec<_> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(PathBuf::from).collect();
+        let active = self.last_active_workspace_root().map(PathBuf::from).filter(|root| folders.contains(root));
+        let root = active.or_else(|| folders.first().cloned());
+        let resolved = self.resolve_variables(cwd, root).ok();
+        PathBuf::from(resolved.as_ref().and_then(Value::as_str).filter(|cwd| !cwd.is_empty()).or(cwd.as_str()).unwrap_or_default())
     }
 
     /// `getCwd`: `terminal.integrated.cwd` with its variables resolved, against the workspace folder, else the
@@ -1636,7 +1686,7 @@ impl Workbench {
                     (Some(ProfilePick::Shell(profile)), false) if in_editor => self.create_terminal_editor(Some(profile), super::terminal_editor::EditorTarget::Active, window, cx),
                     (Some(ProfilePick::Shell(profile)), false) => self.create_terminal(Some(profile), false, window, cx),
                     // TerminalLocation.Editor or .Panel
-                    (Some(ProfilePick::Contributed(profile)), false) => self.create_contributed_terminal(profile, json!(if in_editor { 2 } else { 1 }), None, window, cx),
+                    (Some(ProfilePick::Contributed(profile)), false) => drop(self.create_contributed_terminal(profile, json!(if in_editor { 2 } else { 1 }), None, false, window, cx)),
                     (None, _) => {}
                 }
             }
@@ -2214,8 +2264,8 @@ impl Workbench {
                     };
                     let split_profile = profile.clone();
                     (
-                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_contributed_terminal(profile.clone(), location.clone(), None, window, cx)),
-                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_contributed_terminal(split_profile.clone(), split_location.clone(), None, window, cx)),
+                        std::rc::Rc::new(move |workbench, window, cx| drop(workbench.create_contributed_terminal(profile.clone(), location.clone(), None, true, window, cx))),
+                        std::rc::Rc::new(move |workbench, window, cx| drop(workbench.create_contributed_terminal(split_profile.clone(), split_location.clone(), None, true, window, cx))),
                     )
                 }
             };

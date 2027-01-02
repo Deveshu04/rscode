@@ -1588,7 +1588,9 @@ fn a_contributed_editor_keeps_the_keys(cx: &mut TestAppContext) {
     // The provider's terminal opens before its call answers.
     let editor = workbench.update_in(cx, |workbench, window, cx| {
         create_terminal(workbench, "ext-editor", 2, window, cx);
-        workbench.active_terminal_editor().expect("the terminal opens in the editor area")
+        let editor = workbench.active_terminal_editor().expect("the terminal opens in the editor area");
+        workbench.show_terminal_tab(window, cx);
+        editor
     });
     let _ = create.reply.expect("a call").send(Ok(serde_json::Value::Null));
     cx.run_until_parked();
@@ -1596,6 +1598,63 @@ fn a_contributed_editor_keeps_the_keys(cx: &mut TestAppContext) {
         assert_eq!(workbench.terminal_view.active_instance_id(), Some(editor), "keys go to the new terminal");
         assert!(workbench.terminal_view.focus.is_focused(window), "the new terminal holds the focus");
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// terminalActions.ts `NewWithCwd` awaits `createTerminal` of a contributed default profile, then `focusActiveTerminal`
+/// shows and focuses the terminal, or the last one when the provider fails.
+#[gpui::test]
+fn a_contributed_default_profile_is_awaited_and_revealed(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-contributed-terminal-reveal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), serde_json::json!({ (crate::terminal::profiles::setting("defaultProfile")): "Ext Shell" }).to_string()).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let description = serde_json::json!({ "contributes": { "terminal": { "profiles": [{ "id": "ext.shell", "title": "Ext Shell" }] } } });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "Pub.ext".into(), location: app_root.clone(), description: description.into() });
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$registerProfileProvider".into(), args: vec![serde_json::json!("ext.shell"), serde_json::json!("Pub.ext")] };
+        drop(workbench.handle_terminal_request(register, window, cx));
+    });
+    for answer in [Ok(serde_json::Value::Null), Err(serde_json::json!({ "message": "No shell" }))] {
+        let outcome = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.close_terminal_view(cx);
+            window.focus(&workbench.editor_focus, cx);
+            workbench.execute_command("workbench.action.terminal.newWithCwd", vec![serde_json::json!({ "cwd": dir })], window, cx)
+        });
+        let crate::commands::Outcome::Pending(mut outcome) = outcome else { panic!("the command waits for the provider") };
+        cx.run_until_parked();
+        // The extension activates once.
+        if answer.is_ok() {
+            let activation = messages.try_iter().find(|message| message.method == "$activateByEvent" && message.args[0] == "onTerminalProfile:ext.shell").expect("the extension activates");
+            let _ = activation.reply.expect("a call").send(Ok(serde_json::Value::Null));
+            cx.run_until_parked();
+        }
+        let create = messages.try_iter().find(|message| message.method == "$createContributedProfileTerminal").expect("the provider is asked");
+        if answer.is_ok() {
+            workbench.update_in(cx, |workbench, window, cx| {
+                let config = serde_json::json!({ "name": "Ext Shell", "isExtensionCustomPtyTerminal": true, "location": 1 });
+                let request = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!("ext-1"), config] };
+                drop(workbench.handle_terminal_request(request, window, cx));
+            });
+        }
+        cx.run_until_parked();
+        assert!(outcome.try_recv().unwrap().is_none(), "the provider has not answered");
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.terminal_view_visible()));
+        let _ = create.reply.expect("a call").send(answer);
+        cx.run_until_parked();
+        assert_eq!(outcome.try_recv().unwrap(), Some(Ok(serde_json::Value::Null)));
+        workbench.update_in(cx, |workbench, window, _| {
+            assert_eq!(workbench.terminal_view.group_instances().len(), 1);
+            assert!(workbench.terminal_view_visible());
+            assert!(workbench.terminal_view.focus.is_focused(window));
+        });
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
