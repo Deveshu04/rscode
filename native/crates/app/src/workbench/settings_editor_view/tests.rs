@@ -306,14 +306,6 @@ fn a_narrow_settings_editor_does_not_focus_its_hidden_toc(cx: &mut TestAppContex
             assert_eq!((editor.toc_focus.is_focused(window), editor.search_focus.is_focused(window)), (toc, !toc), "{width}");
         });
     }
-    // The tab navigation focuses Settings before it draws.
-    workbench.update_in(cx, |workbench, window, cx| {
-        let focus = workbench.settings_editor.toc_focus.clone();
-        window.focus(&focus, cx);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.settings_editor.search_focus.is_focused(window)));
 }
 
 /// settingsWidgets.ts rows use `setupDelayedHover`: Cmd+K Cmd+I on the focused row shows its hover focused, without

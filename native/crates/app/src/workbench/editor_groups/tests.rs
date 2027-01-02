@@ -540,6 +540,34 @@ fn focusing_a_group_focuses_its_preferences_editor(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The tab navigation focuses Settings before it draws, here in a group that narrowed meanwhile and has no TOC.
+#[gpui::test]
+fn returning_to_a_narrowed_settings_tab_focuses_its_search(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("narrow-settings", &["a.txt"], cx);
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_user_setting("workbench.editor.useModal", json!("off"));
+    });
+    let keys = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            ["editorTextFocus", "settingsTocRowFocus", "inSettingsSearch"].map(|key| context.get(key) == Some(&json!(true)))
+        })
+    };
+    run(&workbench, "workbench.action.openSettings2", cx);
+    run(&workbench, "settings.action.focusTOC", cx);
+    assert_eq!(keys(cx), [false, true, false]);
+    run(&workbench, "workbench.action.nextEditorInGroup", cx);
+    assert_eq!(keys(cx), [true, false, false]);
+    cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(800.)));
+    cx.run_until_parked();
+    run(&workbench, "workbench.action.nextEditorInGroup", cx);
+    assert_eq!(keys(cx), [false, false, true]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a command answers at once.
 fn answer(workbench: &gpui::Entity<Workbench>, command: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext) -> Result<serde_json::Value, serde_json::Value> {
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, args, window, cx));
