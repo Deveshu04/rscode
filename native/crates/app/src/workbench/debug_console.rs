@@ -74,8 +74,8 @@ pub struct DebugConsole {
     /// result or later output arriving before that draw cannot hide it.
     reveal_last: Cell<bool>,
     rows: Rc<RefCell<ReplRows>>,
-    /// `ReplLook::advance` of the font last drawn without word wrap.
-    advance: Cell<f32>,
+    /// The family last drawn, which `debug.console.fontFamily` resolved to.
+    font_family: Cell<&'static str>,
     /// The length of `debug.repl` at which `limit_repl` counts a console's elements again.
     limit_at: usize,
     /// The evaluations so far, whose number is the next one's id.
@@ -106,8 +106,7 @@ struct ReplLook {
     font_size: f32,
     line_height: f32,
     word_wrap: bool,
-    /// The widest advance of the font's Latin characters, in ems.
-    advance: f32,
+    font_family: &'static str,
 }
 
 /// What the tree knows of the elements of `debug.repl` without building their rows, by their index there.
@@ -116,6 +115,8 @@ struct ReplRows {
     /// What it holds for: `debug.repl_removals`, the width of the rows, the filter query and the look.
     key: (usize, f32, String, ReplLook),
     rows: Vec<ReplRow>,
+    /// The widest row laid out without word wrap.
+    drawn_width: f32,
 }
 
 struct ReplRow {
@@ -156,7 +157,7 @@ impl DebugConsole {
             drawn: Rc::new(RefCell::new(None)),
             reveal_last: Cell::new(false),
             rows: Rc::default(),
-            advance: Cell::new(CHAR_WIDTH),
+            font_family: Cell::default(),
             limit_at: 0,
             evaluations: 0,
             suggest: None,
@@ -353,7 +354,7 @@ impl Workbench {
     fn repl_look(&self) -> ReplLook {
         let number = |key: &str| self.setting(key).as_f64().filter(|value| *value > 0.).map(|value| value as f32);
         let font_size = number("debug.console.fontSize").unwrap_or(FONT_SIZE);
-        ReplLook { font_size, line_height: number("debug.console.lineHeight").unwrap_or((font_size * 1.4).round()), word_wrap: self.setting("debug.console.wordWrap") != false, advance: self.debug_console.advance.get() }
+        ReplLook { font_size, line_height: number("debug.console.lineHeight").unwrap_or((font_size * 1.4).round()), word_wrap: self.setting("debug.console.wordWrap") != false, font_family: self.debug_console.font_family.get() }
     }
 
     pub(super) fn debug_console_line_height(&self) -> f32 {
@@ -367,7 +368,7 @@ impl Workbench {
         let width = f32::from(console.scroll.bounds().size.width) - 2. * TREE_PADDING;
         let mut known = console.rows.borrow_mut();
         if (known.key.0, known.key.1, known.key.2.as_str(), known.key.3) != (self.debug.repl_removals, width, console.filter_query.as_str(), look) {
-            *known = ReplRows { key: (self.debug.repl_removals, width, console.filter_query.clone(), look), rows: Vec::new() };
+            *known = ReplRows { key: (self.debug.repl_removals, width, console.filter_query.clone(), look), ..Default::default() };
         }
         let filter = parse_repl_filter(&console.filter_query);
         for (index, element) in self.debug.repl.iter().enumerate() {
@@ -683,7 +684,7 @@ impl Workbench {
     fn repl_tree_rows(&self, rows: &[usize], at_bottom: bool, padding_top: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let scroll = &self.debug_console.scroll;
         let look = self.repl_look();
-        let (mut total, mut width) = (0., 0_f32);
+        let (mut total, mut width) = (0., self.debug_console.rows.borrow().drawn_width);
         let mut tops = Vec::with_capacity(rows.len());
         for &index in rows {
             tops.push(total);
@@ -716,7 +717,7 @@ impl Workbench {
         div()
             .absolute()
             .left_0()
-            .right_0()
+            .map(|rows| if look.word_wrap { rows.right_0() } else { rows.min_w_full() })
             .children(rows.iter().map(|&index| self.repl_element(index, &self.debug.repl[index], look, cx).debug_selector(move || format!("repl-element-{index}"))))
             .on_children_prepainted(move |bounds, window, cx| {
                 let (mut grown, mut changed) = (0., false);
@@ -729,6 +730,12 @@ impl Workbench {
                         grown += difference;
                         changed = true;
                     }
+                }
+                // Every row is as wide as the widest one.
+                let width = bounds.first().map_or(0., |bounds| f32::from(bounds.size.width));
+                if !look.word_wrap && width > known.borrow().drawn_width + 0.5 {
+                    known.borrow_mut().drawn_width = width;
+                    changed = true;
                 }
                 if !changed {
                     return;
@@ -747,9 +754,7 @@ impl Workbench {
         self.text_selection.begin(REPL_TEXTS);
         let font_family = self.setting("debug.console.fontFamily").as_str().filter(|family| *family != "default").unwrap_or_default().to_owned();
         let font_family = super::editor_view::font_info::resolve_family(&font_family, window);
-        if !self.repl_look().word_wrap {
-            self.debug_console.advance.set(widest_advance(font_family, window));
-        }
+        self.debug_console.font_family.set(font_family);
         let find = self.repl_find_query();
         let mut shown_elements = Vec::new();
         let mut rows = Vec::new();
@@ -1090,13 +1095,7 @@ fn estimated_height(element: &ReplElement, width: f32, look: ReplLook) -> f32 {
     }
 }
 
-fn widest_advance(family: &'static str, window: &Window) -> f32 {
-    let text_system = window.text_system();
-    let font = text_system.resolve_font(&gpui::font(family));
-    ['W', 'm', '@'].into_iter().filter_map(|ch| text_system.advance(font, px(100.), ch).ok()).fold(CHAR_WIDTH, |widest, size| widest.max(f32::from(size.width) / 100.))
-}
-
-/// The width of an element's longest line at most, with room for the icon, the count badge and the source link.
+/// The width of an element's longest line, with room for the icon, the count badge and the source link.
 fn estimated_width(element: &ReplElement, look: ReplLook) -> f32 {
     let columns = |text: &str| text.split('\n').map(|line| line.chars().take(MAX_LINE_RENDER_LENGTH).fold(0, |columns, ch| columns + crate::editor::char_columns(ch, columns, 8))).max().unwrap_or(0);
     let source = match element {
@@ -1108,7 +1107,7 @@ fn estimated_width(element: &ReplElement, look: ReplLook) -> f32 {
         ReplElement::Evaluation { .. } => texts.iter().map(|(text, _)| columns(text)).max().unwrap_or(0),
         _ => texts.iter().map(|(text, _)| columns(text)).sum(),
     };
-    (text + source) as f32 * look.advance * look.font_size + 48.
+    (text + source) as f32 * CHAR_WIDTH * look.font_size + 48.
 }
 
 /// The texts `repl_element` draws, each with what a copy puts before it.
@@ -1271,10 +1270,52 @@ mod tests {
         });
     }
 
+    /// The estimate stands in for what the font draws, so a row wider than it still scrolls to its end.
+    #[gpui::test]
+    fn a_row_wider_than_its_estimate_scrolls_to_its_end(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        workbench.update_in(cx, |workbench, window, cx| {
+            set(workbench, &[("debug.console.wordWrap", json!(false))]);
+            workbench.debug.repl = vec![output("s", &("word ".repeat(200) + "\n"))];
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.open_debug_console(true, window, cx);
+        });
+        cx.run_until_parked();
+        let drawn = workbench.update(cx, |workbench, cx| {
+            let mut known = workbench.debug_console.rows.borrow_mut();
+            known.rows[0].width = 0.;
+            cx.notify();
+            std::mem::take(&mut known.drawn_width)
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let measured = workbench.debug_console.rows.borrow().drawn_width;
+            assert!(measured > 1024. && measured <= drawn, "{measured} of {drawn}");
+            assert!(f32::from(workbench.debug_console.scroll.max_offset().x) > 0.);
+        });
+    }
+
+    #[gpui::test]
+    fn input_lines_are_the_configured_line_height_apart(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+        workbench.update_in(cx, |workbench, window, cx| {
+            set(workbench, &[("debug.console.fontSize", json!(36)), ("debug.console.lineHeight", json!(50))]);
+            workbench.open_debug_console(true, window, cx);
+            drop(workbench.execute_command("debug.replPaste", Vec::new(), window, cx));
+            window.focus(&workbench.debug_console.input_focus, cx);
+        });
+        cx.run_until_parked();
+        let rows = workbench.update_in(cx, |workbench, _, _| [0..0, 2..2].map(|range| workbench.input_bounds_for_range(InputId::DebugConsole, range).expect("a drawn row").origin.y));
+        assert_eq!(rows[1] - rows[0], px(50.));
+    }
+
     /// The icon of a variable or an evaluation keeps its row at 16px under a smaller line height.
     #[test]
     fn a_row_with_an_icon_is_at_least_as_high_as_it() {
-        let look = ReplLook { font_size: 10., line_height: 12., word_wrap: true, advance: CHAR_WIDTH };
+        let look = ReplLook { font_size: 10., line_height: 12., word_wrap: true, font_family: "" };
         let evaluation = |result| ReplElement::Evaluation { id: 0, session_id: "s".into(), input: "1".into(), result };
         assert_eq!(estimated_height(&output("s", "a\n"), 500., look), 12.);
         assert_eq!(estimated_height(&evaluation(None), 500., look), 16.);
