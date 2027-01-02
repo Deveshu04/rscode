@@ -63,7 +63,7 @@ use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
 use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::{EditorTabColors, EditorTabStrokes, ThemeKind};
-use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FAST_SCROLL_SENSITIVITY, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_SCROLL_SENSITIVITY, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
+use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FAST_SCROLL_SENSITIVITY, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_SCROLL_SENSITIVITY, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE, STICKY_TAB_STOPS};
 
 /// The editor font when neither `editor.fontFamily` nor the platform's monospace families name an installed family
 /// (`font_info.rs` `first_installed`), and of the widgets that do not read it yet.
@@ -3654,6 +3654,11 @@ impl Workbench {
             Some((limit, _, _)) if visible >= editor.column_x_of(line, limit) => limit - 1,
             _ => editor.column_at_x(line, visible),
         };
+        if self.editor_option(editor, &STICKY_TAB_STOPS) {
+            // mouseTarget.ts `_snapToSoftTabBoundary`.
+            let document = editor.document();
+            return Position::new(line, crate::editor::tab_stop_column(&document.lines[line], column, document.indentation.tab_size, crate::editor::TabStop::Nearest).unwrap_or(column));
+        }
         Position::new(line, column)
     }
 

@@ -259,12 +259,15 @@ impl OpenEditor {
     /// after the injections at its new column (`normalizePosition`), then at their cursor stop: going right stops
     /// after an inlay hint and goes past it with the next char, going left from there skips the stop before it.
     pub fn move_horizontally(&mut self, right: bool, select: bool) {
+        let (sticky, tab_size) = (self.tab_stops.sticky, self.document().indentation.tab_size);
         let mut heads = Vec::new();
         for (index, &selection) in self.selections.iter().enumerate() {
             let lines = &self.document().lines;
             let edge_past = |edge: Position| if edge == selection.head { self.head_past_injections(index) } else { 0 };
             let (head, past) = match (select || selection.is_empty(), right) {
                 (true, false) if selection.head == Position::default() => (selection.head, 0),
+                (true, false) if sticky => (cursor::left_to_tab_stop(lines, selection.head, tab_size), usize::MAX),
+                (true, true) if sticky => (cursor::right_to_tab_stop(lines, selection.head, tab_size), usize::MAX),
                 (true, false) => (cursor::left(lines, selection.head), usize::MAX),
                 (true, true) => (cursor::right(lines, selection.head), usize::MAX),
                 (false, false) => (selection.start(), edge_past(selection.start())),
@@ -678,11 +681,14 @@ impl OpenEditor {
             return change;
         }
         let indentation = self.document().indentation;
-        self.delete(|lines, selection| cursor::delete_left_range(lines, selection, indentation), Some(EditKind::DeletingLeft), command("deleteLeft"))
+        let use_tab_stops = self.tab_stops.use_tab_stops;
+        let range = |lines: &[String], selection: Selection| if use_tab_stops { cursor::delete_left_range(lines, selection, indentation) } else { cursor::delete_char_left_range(lines, selection) };
+        self.delete(range, Some(EditKind::DeletingLeft), command("deleteLeft"))
     }
 
     pub fn delete_right(&mut self) -> Option<ContentChanged> {
-        self.delete(cursor::delete_right_range, Some(EditKind::DeletingRight), command("deleteRight"))
+        let (tab_size, tab_stops) = (self.document().indentation.tab_size, self.tab_stops);
+        self.delete(|lines, selection| cursor::delete_right_range(lines, selection, tab_size, tab_stops), Some(EditKind::DeletingRight), command("deleteRight"))
     }
 
     /// wordOperations.ts and wordPartOperations.ts `DeleteWordCommand`s: each cursor's range of `word_delete`,
@@ -738,7 +744,7 @@ impl OpenEditor {
             let (start, end) = (selection.start(), selection.end());
             let whole_lines = start.line != end.line || (start.column == 0 && end.column == cursor::line_len(lines, end.line));
             if !selection.is_empty() && whole_lines {
-                return shift_edit(&model, selection, false);
+                return shift_edit(&model, selection, false, self.tab_stops.use_tab_stops);
             }
             let line = &lines[start.line];
             if selection.is_empty() && line.chars().all(|c| c == ' ' || c == '\t') {
@@ -766,7 +772,7 @@ impl OpenEditor {
     pub fn shift(&mut self, unshift: bool, auto: AutoIndent, reason: EditReason) -> Option<ContentChanged> {
         let document = self.document();
         let model = auto.model(&document);
-        let edits = self.each_cursor(|selection| shift_edit(&model, selection, unshift));
+        let edits = self.each_cursor(|selection| shift_edit(&model, selection, unshift, self.tab_stops.use_tab_stops));
         drop(document);
         self.apply_between_stops(edits, reason)
     }
@@ -1497,14 +1503,20 @@ pub struct Pasted<'a> {
     pub is_block: bool,
 }
 
-/// `ShiftCommand`: every line of the selection moves one indent stop; a multi-line selection skips empty lines.
-fn shift_edit(model: &Model, selection: Selection, unshift: bool) -> CursorEdit {
+/// `ShiftCommand`: every line of the selection moves one indent stop, or one indent without `use_tab_stops`; a
+/// multi-line selection skips empty lines.
+fn shift_edit(model: &Model, selection: Selection, unshift: bool, use_tab_stops: bool) -> CursorEdit {
     let indent_empty = selection.start().line == selection.end().line;
     let mut replaces = Vec::new();
     let mut extra_spaces = 0;
     for line in cursor::shift_lines(selection) {
-        extra_spaces = model.shift_extra_spaces(line, extra_spaces);
-        let Some((indent_end, indent)) = cursor::shift_line_edit(&model.lines[line], model.indentation, unshift, indent_empty, extra_spaces) else { continue };
+        let edit = if use_tab_stops {
+            extra_spaces = model.shift_extra_spaces(line, extra_spaces);
+            cursor::shift_line_edit(&model.lines[line], model.indentation, unshift, indent_empty, extra_spaces)
+        } else {
+            cursor::shift_line_by_one_indent(&model.lines[line], model.indentation, unshift, indent_empty)
+        };
+        let Some((indent_end, indent)) = edit else { continue };
         replaces.push(Replace { start: Position::new(line, 0), end: Position::new(line, indent_end), text: indent });
     }
     let moved = |position: Position| match replaces.iter().find(|replace| replace.start.line == position.line) {
@@ -1986,6 +1998,70 @@ pub(super) mod tests {
         editor.undo();
         editor.undo();
         assert_eq!(text(&editor), "a\n  b\n\nc");
+    }
+
+    /// cursor.test.ts "issue #95591: Unindenting moves cursor to beginning of line" and shiftCommand.ts without
+    /// `useTabStops`: one whole indent, also from a column between two stops.
+    #[test]
+    fn without_tab_stops_shifts_and_deletes_ignore_the_stops() {
+        let shifted = |text: &str, selection: Selection, unshift: bool| {
+            let mut editor = editor(text, "\n");
+            editor.tab_stops.use_tab_stops = false;
+            editor.set_selections(vec![selection]);
+            editor.shift(unshift, no_rules(Strategy::Full), command("outdent"));
+            (editor.document().lines.join("\n"), editor.selection())
+        };
+        assert_eq!(shifted("        ", Selection::caret(at(0, 8)), true), ("    ".into(), Selection::caret(at(0, 4))));
+        assert_eq!(shifted("      x", Selection::caret(at(0, 7)), true), ("  x".into(), Selection::caret(at(0, 3))));
+        assert_eq!(shifted("  x", Selection::caret(at(0, 3)), false), ("      x".into(), Selection::caret(at(0, 7))));
+        assert_eq!(shifted("  a\n\n  b", range((0, 0), (2, 3)), false), ("      a\n\n      b".into(), range((0, 0), (2, 7))));
+
+        let mut editor = editor("        x", "\n");
+        editor.tab_stops.use_tab_stops = false;
+        editor.move_to(at(0, 8), false);
+        editor.delete_left(&word_operations::NO_AUTO_CLOSING);
+        assert_eq!(text(&editor), "       x");
+    }
+
+    #[test]
+    fn sticky_tab_stops_move_and_delete_right_by_whole_indents() {
+        let mut editor = editor("        x", "\n");
+        editor.tab_stops.sticky = true;
+        let mut heads = Vec::new();
+        for right in [true, true, true, false, false, false] {
+            editor.move_horizontally(right, false);
+            heads.push(editor.selection().head.column);
+        }
+        assert_eq!(heads, [4, 8, 9, 8, 4, 0]);
+        editor.delete_right();
+        assert_eq!(text(&editor), "    x");
+    }
+
+    /// cursor.test.ts "issue #123178: sticky tab in consecutive wrapped lines": spaces after the text are no indentation.
+    #[test]
+    fn sticky_tab_stops_step_by_char_after_the_text() {
+        let mut editor = editor("    aaaa        aaaa", "\n");
+        editor.tab_stops.sticky = true;
+        editor.move_to(at(0, 8), false);
+        editor.move_horizontally(true, false);
+        assert_eq!(editor.selection().head, at(0, 9));
+        editor.move_horizontally(false, false);
+        assert_eq!(editor.selection().head, at(0, 8));
+    }
+
+    #[test]
+    fn a_line_join_trims_the_indentation_only_between_two_lines_with_text() {
+        let joined = |text: &str, column: usize| {
+            let mut editor = editor(text, "\n");
+            editor.tab_stops.trim_on_delete = true;
+            editor.move_to(at(0, column), false);
+            editor.delete_right();
+            editor.document().lines.join("\n")
+        };
+        assert_eq!(joined("a\n    b", 1), "ab");
+        assert_eq!(joined("  \n    b", 2), "      b");
+        assert_eq!(joined("a\n    ", 1), "a    ");
+        assert_eq!(joined("ab\n    c", 0), "b\n    c");
     }
 
     #[test]
