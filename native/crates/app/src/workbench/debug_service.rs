@@ -821,8 +821,9 @@ impl Workbench {
     pub(crate) fn append_to_repl(&mut self, session_id: &str, text: &str, severity: Severity, source: Option<(String, u32)>, cx: &mut Context<Self>) {
         let collapse = self.setting("debug.console.collapseIdenticalLines") == true;
         let elements = self.debug.repl.len();
-        crate::debug::session::append_output(&mut self.debug.repl, session_id, text, severity, source, collapse);
-        self.debug.repl_removals += usize::from(self.debug.repl.len() < elements);
+        if crate::debug::session::append_output(&mut self.debug.repl, session_id, text, severity, source, collapse) {
+            self.debug_console.forget_rows_from(elements - 1);
+        }
         self.limit_repl(session_id);
         cx.notify();
     }

@@ -37,6 +37,8 @@ const REPL_TEXTS: TextSurface = TextSurface::Console;
 const FONT_SIZE: f32 = 12.;
 /// Menlo's advance in ems, for estimated sizes.
 const CHAR_WIDTH: f32 = 0.602;
+/// The icon before a variable and an evaluation.
+const ICON_SIZE: f32 = 16.;
 /// The tree's padding on its left and right.
 const TREE_PADDING: f32 = 10.;
 
@@ -72,6 +74,8 @@ pub struct DebugConsole {
     /// result or later output arriving before that draw cannot hide it.
     reveal_last: Cell<bool>,
     rows: Rc<RefCell<ReplRows>>,
+    /// `ReplLook::advance` of the font last drawn without word wrap.
+    advance: Cell<f32>,
     /// The length of `debug.repl` at which `limit_repl` counts a console's elements again.
     limit_at: usize,
     /// The evaluations so far, whose number is the next one's id.
@@ -102,6 +106,8 @@ struct ReplLook {
     font_size: f32,
     line_height: f32,
     word_wrap: bool,
+    /// The widest advance of the font's Latin characters, in ems.
+    advance: f32,
 }
 
 /// What the tree knows of the elements of `debug.repl` without building their rows, by their index there.
@@ -122,6 +128,11 @@ struct ReplRow {
 }
 
 impl DebugConsole {
+    /// The element at `index` was replaced: what is known of it and the ones after it no longer holds.
+    pub(super) fn forget_rows_from(&self, index: usize) {
+        self.rows.borrow_mut().rows.truncate(index);
+    }
+
     pub fn new(cx: &mut gpui::App) -> Self {
         DebugConsole {
             focus: cx.focus_handle(),
@@ -145,6 +156,7 @@ impl DebugConsole {
             drawn: Rc::new(RefCell::new(None)),
             reveal_last: Cell::new(false),
             rows: Rc::default(),
+            advance: Cell::new(CHAR_WIDTH),
             limit_at: 0,
             evaluations: 0,
             suggest: None,
@@ -341,7 +353,11 @@ impl Workbench {
     fn repl_look(&self) -> ReplLook {
         let number = |key: &str| self.setting(key).as_f64().filter(|value| *value > 0.).map(|value| value as f32);
         let font_size = number("debug.console.fontSize").unwrap_or(FONT_SIZE);
-        ReplLook { font_size, line_height: number("debug.console.lineHeight").unwrap_or((font_size * 1.4).round()), word_wrap: self.setting("debug.console.wordWrap") != false }
+        ReplLook { font_size, line_height: number("debug.console.lineHeight").unwrap_or((font_size * 1.4).round()), word_wrap: self.setting("debug.console.wordWrap") != false, advance: self.debug_console.advance.get() }
+    }
+
+    pub(super) fn debug_console_line_height(&self) -> f32 {
+        self.repl_look().line_height
     }
 
     /// Brings what is known of the rows up to `debug.repl`: an element is read again only once it changed.
@@ -729,6 +745,11 @@ impl Workbench {
     pub(super) fn debug_console_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let padding_top = 4. + if self.debug_console.find.open { FIND_PADDING } else { 0. };
         self.text_selection.begin(REPL_TEXTS);
+        let font_family = self.setting("debug.console.fontFamily").as_str().filter(|family| *family != "default").unwrap_or_default().to_owned();
+        let font_family = super::editor_view::font_info::resolve_family(&font_family, window);
+        if !self.repl_look().word_wrap {
+            self.debug_console.advance.set(widest_advance(font_family, window));
+        }
         let find = self.repl_find_query();
         let mut shown_elements = Vec::new();
         let mut rows = Vec::new();
@@ -781,7 +802,6 @@ impl Workbench {
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
         let look = self.repl_look();
-        let font_family = self.setting("debug.console.fontFamily").as_str().filter(|family| *family != "default").unwrap_or_default().to_owned();
         let input_height = look.line_height + 8.;
         let input = div()
             .relative()
@@ -802,7 +822,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .track_focus(&self.debug_console.focus)
-            .font_family(super::editor_view::font_info::resolve_family(&font_family, window))
+            .font_family(font_family)
             .text_size(px(look.font_size))
             .line_height(px(look.line_height))
             .child(tree)
@@ -1061,16 +1081,22 @@ fn estimated_height(element: &ReplElement, width: f32, look: ReplLook) -> f32 {
         let text = strip_ansi(text.strip_suffix('\n').unwrap_or(text));
         text.split('\n').map(|line| (line.chars().count().min(MAX_LINE_RENDER_LENGTH) as f32 / line_length).ceil().max(1.)).sum()
     };
-    let lines = match element {
-        ReplElement::Output { value, .. } => wrapped_lines(value),
-        ReplElement::Variable { .. } => 1.,
-        ReplElement::Evaluation { input, result: None, .. } => wrapped_lines(input),
-        ReplElement::Evaluation { input, result: Some(_), .. } => wrapped_lines(input) + 1.,
-    };
-    lines * look.line_height
+    let with_icon = |lines: f32| (lines * look.line_height).max(ICON_SIZE);
+    match element {
+        ReplElement::Output { value, .. } => wrapped_lines(value) * look.line_height,
+        ReplElement::Variable { .. } => with_icon(1.),
+        ReplElement::Evaluation { input, result: None, .. } => with_icon(wrapped_lines(input)),
+        ReplElement::Evaluation { input, result: Some(_), .. } => with_icon(wrapped_lines(input)) + with_icon(1.),
+    }
 }
 
-/// The width of an element's longest line, with room for the icon, the count badge and the source link.
+fn widest_advance(family: &'static str, window: &Window) -> f32 {
+    let text_system = window.text_system();
+    let font = text_system.resolve_font(&gpui::font(family));
+    ['W', 'm', '@'].into_iter().filter_map(|ch| text_system.advance(font, px(100.), ch).ok()).fold(CHAR_WIDTH, |widest, size| widest.max(f32::from(size.width) / 100.))
+}
+
+/// The width of an element's longest line at most, with room for the icon, the count badge and the source link.
 fn estimated_width(element: &ReplElement, look: ReplLook) -> f32 {
     let columns = |text: &str| text.split('\n').map(|line| line.chars().take(MAX_LINE_RENDER_LENGTH).fold(0, |columns, ch| columns + crate::editor::char_columns(ch, columns, 8))).max().unwrap_or(0);
     let source = match element {
@@ -1082,7 +1108,7 @@ fn estimated_width(element: &ReplElement, look: ReplLook) -> f32 {
         ReplElement::Evaluation { .. } => texts.iter().map(|(text, _)| columns(text)).max().unwrap_or(0),
         _ => texts.iter().map(|(text, _)| columns(text)).sum(),
     };
-    (text + source) as f32 * CHAR_WIDTH * look.font_size + 48.
+    (text + source) as f32 * look.advance * look.font_size + 48.
 }
 
 /// The texts `repl_element` draws, each with what a copy puts before it.
@@ -1228,6 +1254,31 @@ mod tests {
             assert_eq!(shown(workbench, "!failed"), [true, false, true, true]);
             assert_eq!(shown(workbench, "\\!literal"), [false, false, true, true]);
         });
+    }
+
+    #[gpui::test]
+    fn a_collapsed_output_that_gives_way_to_another_is_filtered_again(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update(cx, |workbench, cx| {
+            set(workbench, &[("debug.console.collapseIdenticalLines", json!(true))]);
+            workbench.debug_console.filter_query = "a".into();
+            let shown = |workbench: &Workbench| workbench.repl_rows().rows.iter().map(|row| row.passes_filter).collect::<Vec<_>>();
+            workbench.append_to_repl("s", "a\n", Severity::Info, None, cx);
+            workbench.append_to_repl("s", "a", Severity::Info, None, cx);
+            assert_eq!(shown(workbench), [true, true]);
+            workbench.append_to_repl("s", "\nb", Severity::Info, None, cx);
+            assert_eq!(shown(workbench), [true, false]);
+        });
+    }
+
+    /// The icon of a variable or an evaluation keeps its row at 16px under a smaller line height.
+    #[test]
+    fn a_row_with_an_icon_is_at_least_as_high_as_it() {
+        let look = ReplLook { font_size: 10., line_height: 12., word_wrap: true, advance: CHAR_WIDTH };
+        let evaluation = |result| ReplElement::Evaluation { id: 0, session_id: "s".into(), input: "1".into(), result };
+        assert_eq!(estimated_height(&output("s", "a\n"), 500., look), 12.);
+        assert_eq!(estimated_height(&evaluation(None), 500., look), 16.);
+        assert_eq!(estimated_height(&evaluation(Some(Variable::default())), 500., look), 32.);
     }
 
     #[gpui::test]
