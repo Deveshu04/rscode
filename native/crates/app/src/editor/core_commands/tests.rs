@@ -87,28 +87,39 @@ fn a_line_with_only_decoration_content_is_blank() {
     assert_eq!(head(&editor), (2, 1));
 }
 
-/// modelLineProjection.ts `getViewLineContent`: injected text at a wrap is on the view line it shows on alone.
+/// modelLineProjection.ts `getViewLineContent`: a view line has the injected text that shows on it alone.
 #[test]
-fn injected_text_at_a_wrap_leaves_the_view_line_before_it_blank() {
-    let mut editor = editor("a\n   x", "\n");
-    editor.set_injected_text(InjectionOwner::InlayHint, vec![injected(1, 3, InjectionOwner::InlayHint)]);
-    let options = WrapOptions {
-        column: 3,
-        viewport_wrapping: false,
-        tab_size: 4,
-        indent: WrappingIndent::None,
-        keep_all: false,
-        wrap_on_escaped_line_feeds: false,
-        columns_for_full_width_char: 2.,
-        two_cell_full_width: false,
-        break_before: BREAK_BEFORE.into(),
-        break_after: BREAK_AFTER.into(),
-    };
-    let lines = editor.document().lines.clone();
-    editor.word_wrap.configure(Some(options), &lines, &editor.injected_text);
-    assert_eq!(editor.view_line_columns(1), (1, (0, 0.), Some((3, 0.))));
-    run(&mut editor, json!({ "to": "nextBlankLine", "by": "wrappedLine" }));
-    assert_eq!(head(&editor), (2, 1));
+fn a_wrapped_line_is_blank_by_what_each_view_line_shows() {
+    let hint = |content: &str, wrap| InjectedText { content: content.into(), columns: content.len() as f32, wrap, ..injected(1, 0, InjectionOwner::InlayHint) };
+    let decoration = injected(1, 0, InjectionOwner::DecorationContent);
+    let padded = WrapWidth::Hint { left: 0., right: 0., padding: 0.4, first_part_end: 30, last_part_start: 0 };
+    let cases = [
+        ("   x", vec![injected(1, 3, InjectionOwner::InlayHint)], vec![true, false]),
+        ("", vec![hint("   x", WrapWidth::Chars)], vec![true, false]),
+        ("", vec![decoration, hint("hint", WrapWidth::Chars)], vec![false, false]),
+        ("", vec![hint(&"h".repeat(30), padded)], vec![false; 10]),
+    ];
+    for (text, injections, blank) in cases {
+        let mut editor = editor(&format!("a\n{text}\nb"), "\n");
+        editor.set_injected_text(InjectionOwner::InlayHint, injections.iter().filter(|injection| injection.owner == InjectionOwner::InlayHint).cloned().collect());
+        editor.set_injected_text(InjectionOwner::DecorationContent, injections.into_iter().filter(|injection| injection.owner == InjectionOwner::DecorationContent).collect());
+        let options = WrapOptions {
+            column: 3,
+            viewport_wrapping: false,
+            tab_size: 4,
+            indent: WrappingIndent::None,
+            keep_all: false,
+            wrap_on_escaped_line_feeds: false,
+            columns_for_full_width_char: 2.,
+            two_cell_full_width: false,
+            break_before: BREAK_BEFORE.into(),
+            break_after: BREAK_AFTER.into(),
+        };
+        let lines = editor.document().lines.clone();
+        editor.word_wrap.configure(Some(options), &lines, &editor.injected_text);
+        let rows = editor.view_line(1)..editor.view_line(2);
+        assert_eq!(rows.map(|row| editor.view_line_is_blank(row)).collect::<Vec<_>>(), blank, "{text:?}");
+    }
 }
 
 /// viewModelLines.ts `getLineFirstNonWhitespaceColumn` reads the view line with its injected text.

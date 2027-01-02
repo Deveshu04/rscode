@@ -8,8 +8,7 @@ use serde_json::Value;
 
 use super::cursor::{self, Position};
 use super::edit::{char_column, utf16_column};
-use super::injected_text::InjectionOwner;
-use super::word_wrap::Segment;
+use super::word_wrap::{Segment, is_blank_char};
 use super::{OpenEditor, Viewport, folding};
 
 /// cursorMoveCommands.ts `CursorMove.RawDirection`.
@@ -303,35 +302,11 @@ impl OpenEditor {
     fn blank_line(&self, index: usize, next: bool, by_view_lines: bool) -> Position {
         let document = self.document();
         if by_view_lines {
-            // One model line's characters at a time: its view lines come one after the other.
-            let mut blanks = (usize::MAX, Vec::new());
-            let blank = |view_line| {
-                let (line, start, end) = self.view_line_columns(view_line);
-                if blanks.0 != line {
-                    #[cfg(test)]
-                    LINE_SCANS.set(LINE_SCANS.get() + 1);
-                    blanks = (line, document.lines[line].chars().map(is_blank_char).collect());
-                }
-                let chars = start.0..end.map_or(blanks.1.len(), |(end, _)| end);
-                blanks.1[chars].iter().all(|blank| *blank) && !self.shows_injected_text(line, start, end)
-            };
-            let segment = self.segment(find_blank_line(self.head_view_line(index), self.view_line_count(), next, blank));
+            let segment = self.segment(find_blank_line(self.head_view_line(index), self.view_line_count(), next, |view_line| self.view_line_is_blank(view_line)));
             return Position::new(segment.line, segment.start);
         }
         let blank = |line: usize| document.lines[line].chars().all(is_blank_char);
         Position::new(find_blank_line(self.selections[index].head.line, document.lines.len(), next, blank), 0)
-    }
-
-    /// Whether the view line from `start` to `end` of `line` (`view_line_columns`) has injected text that is not blank.
-    /// An extension's `before` and `after` content is none: upstream draws it with CSS, outside the line's text.
-    fn shows_injected_text(&self, line: usize, start: (usize, f32), end: Option<(usize, f32)>) -> bool {
-        let mut at = (0, 0.);
-        self.injected_text_on(line).iter().filter(|injection| injection.owner != InjectionOwner::DecorationContent).any(|injection| {
-            let column = injection.position.column;
-            let from = if at.0 == column { at.1 } else { 0. };
-            at = (column, from + injection.columns);
-            (column, at.1) > start && end.is_none_or(|end| (column, from) < end) && !injection.content.chars().all(is_blank_char)
-        })
     }
 
     /// `_moveToViewMinColumn`, `_moveToViewFirstNonWhitespaceColumn`, `_moveToViewCenterColumn` and
@@ -379,16 +354,6 @@ impl OpenEditor {
         let (head, leftover, row_end) = self.vertical_in_view(self.selections[index].head, self.head_at_row_end(index), leftover, target > line, target.abs_diff(line));
         Some(Moved { leftover, row_end, ..Moved::at(head) })
     }
-}
-
-fn is_blank_char(c: char) -> bool {
-    c == ' ' || c == '\t'
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The model lines a blank line search over view lines read.
-    pub(super) static LINE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Past the blank lines at `line`, then to the next blank one or the edge.

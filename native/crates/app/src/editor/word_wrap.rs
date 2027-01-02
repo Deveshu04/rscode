@@ -109,6 +109,8 @@ pub struct LineBreaks {
     pub visible_columns: Vec<f64>,
     pub wrapped_indent: usize,
     pub hint_splits: Vec<(usize, usize)>,
+    /// The view lines that show nothing but spaces and tabs, their injected text included.
+    pub blank: Vec<bool>,
 }
 
 impl LineBreaks {
@@ -140,6 +142,16 @@ struct Unit<'a> {
     /// A hint's label char after its first: the injection's index on the line, the char's index, and the padding a
     /// wrap before it adds to the piece before and the piece after (`WrapWidth::hint_split_padding`).
     hint_char: Option<(usize, usize, f64, f64)>,
+}
+
+impl Unit<'_> {
+    fn is_blank(&self) -> bool {
+        self.c.is_none_or(is_blank_char) && self.fixed.chars().all(is_blank_char)
+    }
+}
+
+pub(super) fn is_blank_char(c: char) -> bool {
+    c == ' ' || c == '\t'
 }
 
 /// `text` with `injections` (by column) applied, as units. An injection's chars share its text width evenly, as a
@@ -343,7 +355,9 @@ pub fn line_breaks_shaped(classifier: &Classifier, text: &str, options: &WrapOpt
     injected.push((trailing + split_padding(units.len(), model_chars.len())) as f32);
     visible_columns.push(visible);
     let hint_splits = splits.iter().map(|&i| units[i].hint_char.map(|(injection, char, ..)| (injection, char)).expect("a split")).collect();
-    Some(LineBreaks { offsets, injected, visible_columns, wrapped_indent, hint_splits })
+    let mut row_start = 0;
+    let blank = breaks.iter().copied().chain([units.len()]).map(|row_end| units[std::mem::replace(&mut row_start, row_end)..row_end].iter().all(Unit::is_blank)).collect();
+    Some(LineBreaks { offsets, injected, visible_columns, wrapped_indent, hint_splits, blank })
 }
 
 /// The injected texts on `line`, from all of them by position.
@@ -753,13 +767,13 @@ impl OpenEditor {
         Segment { line, start, end, start_injected, end_injected, indent, first, last: index + 1 == breaks.offsets.len() }
     }
 
-    /// The model line of a view line and where it starts and ends in it, each a column and how much of the injected text
-    /// there is before it, without measuring the line: no end for one that has no breaks.
-    pub(super) fn view_line_columns(&self, view_line: usize) -> (usize, (usize, f32), Option<(usize, f32)>) {
+    /// Whether a view line shows nothing but spaces and tabs (modelLineProjection.ts `getViewLineContent`).
+    pub(super) fn view_line_is_blank(&self, view_line: usize) -> bool {
         let line = self.model_line(view_line);
-        let Some(breaks) = self.word_wrap.breaks.get(line).filter(|_| self.wraps()).and_then(|breaks| breaks.as_ref()) else { return (line, (0, 0.), None) };
-        let index = view_line - self.view_line(line);
-        (line, breaks.segment_start(index), Some((breaks.offsets[index], breaks.injected[index])))
+        if let Some(breaks) = self.word_wrap.breaks.get(line).filter(|_| self.wraps()).and_then(|breaks| breaks.as_ref()) {
+            return breaks.blank[view_line - self.view_line(line)];
+        }
+        line_units(&self.document().lines[line], self.injected_text_on(line)).iter().all(Unit::is_blank)
     }
 
     /// The view line `position` shows on; `row_end` keeps a position at a wrap point on the view line it ends.
