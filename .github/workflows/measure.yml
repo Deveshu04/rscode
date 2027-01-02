@@ -1,0 +1,60 @@
+name: Measure
+
+# One-off: the timing gates of docs/performance.md before and after a change, in turns on one machine.
+on:
+  push:
+    branches: [perf/measure]
+
+permissions:
+  contents: read
+
+env:
+  BEFORE: 8ac43e0a
+  CARGO_PROFILE_RELEASE_DEBUG: 'false'
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          upstream-mode: tests
+          save-rust-cache: false
+      # As linux.yml: the fat LTO link of `app` outgrows the runner's 16 GB.
+      - name: Swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo swapoff -a
+          sudo fallocate -l 16G /swapfile2
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2
+          sudo swapon /swapfile2
+          df -h /; free -g; nproc; lscpu | grep 'Model name'
+      - name: Build before and after
+        run: |
+          set -o pipefail
+          for side in before after; do
+            [ $side = before ] && git checkout -q "$BEFORE" || git checkout -q "$GITHUB_SHA"
+            git log -1 --format="$side %h %s"
+            start=$SECONDS
+            (cd native && cargo test --release -p app --bins --locked --no-run --message-format=json-render-diagnostics) > build.json
+            exe=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' build.json | tail -1)
+            cp "$exe" "$RUNNER_TEMP/$side"
+            echo "$side built in $((SECONDS - start)) s"
+          done
+      - name: Measure in turns
+        run: |
+          cd native/crates/app
+          for round in 1 2 3 4 5; do
+            [ $((round % 2)) = 1 ] && order="before after" || order="after before"
+            for side in $order; do
+              for gate in scroll_frame_time typing_latency_on_a_large_file; do
+                echo "== $round $side $gate load $(cut -d' ' -f1 /proc/loadavg)"
+                timeout 900 "$RUNNER_TEMP/$side" --ignored $gate --nocapture --test-threads=1 2>&1 | sed "s/^/$round $side | /" || true
+              done
+            done
+          done
