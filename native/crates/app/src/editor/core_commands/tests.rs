@@ -94,7 +94,7 @@ fn a_wrapped_line_is_blank_by_what_each_view_line_shows() {
     let decoration = injected(1, 0, InjectionOwner::DecorationContent);
     let padded = WrapWidth::Hint { left: 0., right: 0., padding: 0.4, first_part_end: 30, last_part_start: 0 };
     let cases = [
-        ("   x", vec![injected(1, 3, InjectionOwner::InlayHint)], vec![true, false]),
+        ("   x", vec![injected(1, 3, InjectionOwner::InlayHint)], vec![true, false, false]),
         ("", vec![hint("   x", WrapWidth::Chars)], vec![true, false]),
         ("", vec![decoration, hint("hint", WrapWidth::Chars)], vec![false, false]),
         ("", vec![hint(&"h".repeat(30), padded)], vec![false; 10]),
