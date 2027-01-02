@@ -145,20 +145,13 @@ impl OpenEditor {
             }
             MoveTo::Left | MoveTo::Right => return self.move_horizontally_by(forward, to == MoveTo::Right, select, |_, _| count),
             MoveTo::Up | MoveTo::Down => match by {
-                Some(MoveBy::WrappedLine) => return self.move_vertically(forward, select, count),
+                Some(MoveBy::WrappedLine) => return self.move_vertically_from(forward, to == MoveTo::Down, select, count),
                 Some(MoveBy::FoldedLine) => cursors.map(|index| self.move_by_folded_lines(index, to == MoveTo::Down, select, value)).collect(),
                 _ => cursors.map(|index| Some(self.move_by_model_lines(index, to == MoveTo::Down, select, value))).collect(),
             },
             MoveTo::PrevBlankLine | MoveTo::NextBlankLine => cursors.map(|index| Some(Moved::at(self.blank_line(index, to == MoveTo::NextBlankLine, by == Some(MoveBy::WrappedLine))))).collect(),
-            MoveTo::WrappedLineEnd => cursors
-                .map(|index| {
-                    let segment = self.head_segment(index);
-                    let past = if segment.last { usize::MAX } else { 0 };
-                    Some(Moved { past, row_end: !segment.last, ..Moved::at(Position::new(segment.line, segment.end)) })
-                })
-                .collect(),
-            MoveTo::WrappedLineStart | MoveTo::WrappedLineFirstNonWhitespaceCharacter | MoveTo::WrappedLineColumnCenter | MoveTo::WrappedLineLastNonWhitespaceCharacter => {
-                cursors.map(|index| Some(Moved::at(self.position_in_segment(self.head_segment(index), to)))).collect()
+            MoveTo::WrappedLineStart | MoveTo::WrappedLineEnd | MoveTo::WrappedLineFirstNonWhitespaceCharacter | MoveTo::WrappedLineColumnCenter | MoveTo::WrappedLineLastNonWhitespaceCharacter => {
+                cursors.map(|index| Some(self.move_in_view_line(self.head_view_line(index), to))).collect()
             }
             MoveTo::ViewPortTop | MoveTo::ViewPortCenter | MoveTo::ViewPortBottom => vec![Some(Moved::at(self.viewport_position(to, value, viewport)))],
             MoveTo::ViewPortIfOutside => {
@@ -309,22 +302,35 @@ impl OpenEditor {
         Position::new(find_blank_line(self.selections[index].head.line, document.lines.len(), next, blank), 0)
     }
 
-    /// `_moveToViewMinColumn`, `_moveToViewFirstNonWhitespaceColumn`, `_moveToViewCenterColumn` and
-    /// `_moveToViewLastNonWhitespaceColumn`; a blank view line has no such character and gives its start.
-    fn position_in_segment(&self, segment: Segment, to: MoveTo) -> Position {
-        let document = self.document();
-        let line = &document.lines[segment.line];
-        let mut chars = line.chars().take(segment.end).enumerate().skip(segment.start).filter(|(_, c)| !is_blank_char(*c)).map(|(column, _)| column);
-        let column = match to {
-            MoveTo::WrappedLineFirstNonWhitespaceCharacter => chars.next(),
-            MoveTo::WrappedLineLastNonWhitespaceCharacter => chars.last().map(|column| column + 1),
-            MoveTo::WrappedLineColumnCenter => {
-                let length = self.segment_length(segment) - segment.indent;
-                Some(char_column(line, utf16_column(line, segment.start) + length.div_ceil(2)))
+    /// `_moveToViewMinColumn`, `_moveToViewFirstNonWhitespaceColumn`, `_moveToViewCenterColumn`,
+    /// `_moveToViewLastNonWhitespaceColumn` and `_moveToViewMaxColumn`; a blank view line has no such character and gives
+    /// its start.
+    fn move_in_view_line(&self, view_line: usize, to: MoveTo) -> Moved {
+        let segment = self.segment(view_line);
+        let start = Moved::at(Position::new(segment.line, segment.start));
+        let end = Moved { past: if segment.last { usize::MAX } else { 0 }, row_end: !segment.last, ..Moved::at(Position::new(segment.line, segment.end)) };
+        if matches!(to, MoveTo::WrappedLineStart | MoveTo::WrappedLineEnd) {
+            return if to == MoveTo::WrappedLineStart { start } else { end };
+        }
+        let chars = self.view_line_chars(view_line);
+        let index = match to {
+            MoveTo::WrappedLineFirstNonWhitespaceCharacter => chars.iter().position(|(c, ..)| !is_blank_char(*c)),
+            MoveTo::WrappedLineLastNonWhitespaceCharacter => chars.iter().rposition(|(c, ..)| !is_blank_char(*c)).map(|index| index + 1),
+            _ => {
+                let center = chars.iter().map(|(c, ..)| c.len_utf16()).sum::<usize>().div_ceil(2);
+                let mut columns = 0;
+                let before_center = |(c, ..): &&(char, Position, usize)| {
+                    columns += c.len_utf16();
+                    columns - c.len_utf16() < center
+                };
+                Some(chars.iter().take_while(before_center).count())
             }
-            _ => None,
         };
-        Position::new(segment.line, column.unwrap_or(segment.start))
+        match index.map(|index| chars.get(index)) {
+            None => start,
+            Some(None) => end,
+            Some(Some(&(_, head, past))) => Moved { past, ..Moved::at(head) },
+        }
     }
 
     /// `viewportMove` to the `value`th line that starts in the viewport from its top or bottom, or to the center one.

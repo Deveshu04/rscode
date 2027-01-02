@@ -75,6 +75,61 @@ fn a_negative_count_keeps_the_edge_a_selection_collapses_to() {
     }
 }
 
+fn wrap(editor: &mut OpenEditor, column: usize) {
+    let options = WrapOptions {
+        column,
+        viewport_wrapping: false,
+        tab_size: 4,
+        indent: WrappingIndent::None,
+        keep_all: false,
+        wrap_on_escaped_line_feeds: false,
+        columns_for_full_width_char: 2.,
+        two_cell_full_width: false,
+        break_before: BREAK_BEFORE.into(),
+        break_after: BREAK_AFTER.into(),
+    };
+    let lines = editor.document().lines.clone();
+    editor.word_wrap.configure(Some(options), &lines, &editor.injected_text);
+}
+
+#[test]
+fn a_negative_count_of_lines_keeps_the_edge_too() {
+    for wrapped in [false, true] {
+        for (to, line) in [("up", 2), ("down", 3)] {
+            let mut editor = editor("a\nb\nc\nd\ne\nf", "\n");
+            if wrapped {
+                wrap(&mut editor, 3);
+            }
+            editor.set_selections(vec![Selection { anchor: Position::new(1, 0), head: Position::new(4, 0) }]);
+            run(&mut editor, json!({ "to": to, "by": "wrappedLine", "value": -1 }));
+            assert_eq!(editor.selections, [Selection::caret(Position::new(line, 0))], "{to}, wrapped: {wrapped}");
+        }
+    }
+}
+
+/// The moves in a view line see what it shows, hints included.
+#[test]
+fn moves_in_a_view_line_count_its_injected_text() {
+    let (first, last, center) = ("wrappedLineFirstNonWhitespaceCharacter", "wrappedLineLastNonWhitespaceCharacter", "wrappedLineColumnCenter");
+    let cases = [("    abc", 0, 4, first, 0), ("    abc", 7, 4, first, 4), ("abc   ", 6, 4, last, 6), ("abc   ", 0, 4, last, 3), ("abcdef", 0, 16, center, 0), ("abcdef", 6, 16, center, 6), ("abcdef", 0, 2, center, 2)];
+    for (text, column, length, to, expected) in cases {
+        let mut editor = editor(text, "\n");
+        let hint = InjectedText { content: "h".repeat(length), columns: length as f32, ..injected(0, column, InjectionOwner::InlayHint) };
+        editor.set_injected_text(InjectionOwner::InlayHint, vec![hint]);
+        editor.move_to(Position::new(0, 1), false);
+        run(&mut editor, json!({ "to": to }));
+        assert_eq!(editor.selection().head, Position::new(0, expected), "{to} in {text:?} with a hint at {column}");
+    }
+}
+
+#[test]
+fn the_last_character_of_a_wrapped_view_line_stays_on_it() {
+    let mut editor = editor("abcdef", "\n");
+    wrap(&mut editor, 3);
+    run(&mut editor, json!({ "to": "wrappedLineLastNonWhitespaceCharacter" }));
+    assert_eq!((editor.selection().head, editor.head_view_line(0)), (Position::new(0, 3), 0));
+}
+
 fn injected(line: usize, column: usize, owner: InjectionOwner) -> InjectedText {
     InjectedText { position: Position::new(line, column), columns: 4., content: "hint".into(), wrap: WrapWidth::Chars, owner, id: 0, at_range_start: false }
 }
@@ -94,7 +149,7 @@ fn a_wrapped_line_is_blank_by_what_each_view_line_shows() {
     let decoration = injected(1, 0, InjectionOwner::DecorationContent);
     let padded = WrapWidth::Hint { left: 0., right: 0., padding: 0.4, first_part_end: 30, last_part_start: 0 };
     let cases = [
-        ("   x", vec![injected(1, 3, InjectionOwner::InlayHint)], vec![true, false]),
+        ("   x", vec![injected(1, 3, InjectionOwner::InlayHint)], vec![true, false, false]),
         ("", vec![hint("   x", WrapWidth::Chars)], vec![true, false]),
         ("", vec![decoration, hint("hint", WrapWidth::Chars)], vec![false, false]),
         ("", vec![hint(&"h".repeat(30), padded)], vec![false; 10]),
@@ -103,20 +158,7 @@ fn a_wrapped_line_is_blank_by_what_each_view_line_shows() {
         let mut editor = editor(&format!("a\n{text}\nb"), "\n");
         editor.set_injected_text(InjectionOwner::InlayHint, injections.iter().filter(|injection| injection.owner == InjectionOwner::InlayHint).cloned().collect());
         editor.set_injected_text(InjectionOwner::DecorationContent, injections.into_iter().filter(|injection| injection.owner == InjectionOwner::DecorationContent).collect());
-        let options = WrapOptions {
-            column: 3,
-            viewport_wrapping: false,
-            tab_size: 4,
-            indent: WrappingIndent::None,
-            keep_all: false,
-            wrap_on_escaped_line_feeds: false,
-            columns_for_full_width_char: 2.,
-            two_cell_full_width: false,
-            break_before: BREAK_BEFORE.into(),
-            break_after: BREAK_AFTER.into(),
-        };
-        let lines = editor.document().lines.clone();
-        editor.word_wrap.configure(Some(options), &lines, &editor.injected_text);
+        wrap(&mut editor, 3);
         let rows = editor.view_line(1)..editor.view_line(2);
         assert_eq!(rows.map(|row| editor.view_line_is_blank(row)).collect::<Vec<_>>(), blank, "{text:?}");
     }

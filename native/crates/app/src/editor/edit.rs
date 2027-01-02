@@ -303,8 +303,13 @@ impl OpenEditor {
     /// `cursorUp`/`cursorDown` and `cursorPageUp`/`cursorPageDown`: `count` lines from a selection's start or end,
     /// keeping the visible column through short lines.
     pub fn move_vertically(&mut self, down: bool, select: bool, count: usize) {
+        self.move_vertically_from(down, down, select, count);
+    }
+
+    /// `move_vertically` from a selection's end or start (`from_end`), which a negative count keeps (`moveDown`, `moveUp`).
+    pub(super) fn move_vertically_from(&mut self, down: bool, from_end: bool, select: bool, count: usize) {
         if self.wraps() {
-            return self.move_vertically_in_view(down, select, count);
+            return self.move_vertically_in_view(down, from_end, select, count);
         }
         let tab_size = self.document().indentation.tab_size;
         let hidden = self.folding.hidden().to_vec();
@@ -315,7 +320,7 @@ impl OpenEditor {
         for (index, &selection) in self.selections.iter().enumerate() {
             let head_past = heads_past.next().expect("one past count per cursor");
             let (_, head_leftover) = self.leftover(index);
-            let (from, past) = match (select || selection.is_empty(), down) {
+            let (from, past) = match (select || selection.is_empty(), from_end) {
                 (true, _) => (selection.head, head_past),
                 (false, false) => (selection.start(), if selection.start() == selection.head { head_past } else { 0 }),
                 (false, true) => (selection.end(), if selection.end() == selection.head { head_past } else { 0 }),
@@ -348,7 +353,7 @@ impl OpenEditor {
         }
         let mut results = results.into_iter();
         self.move_cursors(select, |_, _, _| results.next().expect("one result per cursor"));
-        self.set_heads_past_all_injections(down);
+        self.set_heads_past_all_injections(from_end);
     }
 
     /// Every head after the injections at it or before them, then at their cursor stop: `MoveOperations.down` and
