@@ -904,23 +904,28 @@ mod tests {
     #[gpui::test]
     fn a_middle_press_on_the_glyph_margin_scrolls_and_opens_the_widget(cx: &mut TestAppContext) {
         let (workbench, cx, _host) = workbench_with_tests("debug-gutter-middle-scroll", &[], cx);
-        workbench.update(cx, |workbench, cx| {
-            add_debugger(workbench);
-            let mut user = config::model::ConfigurationModel::default();
-            user.set_value("editor.scrollOnMiddleClick", json!(true));
-            user.set_value("debug.gutterMiddleClickAction", json!("logpoint"));
-            workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let area = workbench.read_with(cx, |workbench, _| workbench.text_area_bounds.get());
-        for (x, widget) in [(200., None), (5., Some(WidgetContext::LogMessage))] {
-            cx.simulate_mouse_down(gpui::point(gpui::px(area.left() + x), gpui::px(area.top() + 5.)), gpui::MouseButton::Middle, gpui::Modifiers::none());
+        workbench.update(cx, |workbench, _| add_debugger(workbench));
+        for side in ["right", "left"] {
             workbench.update(cx, |workbench, cx| {
-                assert!(workbench.middle_scroll.is_some(), "at {x}");
-                assert_eq!(workbench.breakpoint_widget.as_ref().map(|widget| widget.context), widget, "at {x}");
-                workbench.end_middle_scroll(cx);
+                let mut user = config::model::ConfigurationModel::default();
+                user.set_value("editor.scrollOnMiddleClick", json!(true));
+                user.set_value("debug.gutterMiddleClickAction", json!("logpoint"));
+                user.set_value("editor.minimap.side", json!(side));
+                workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+                cx.notify();
             });
+            cx.run_until_parked();
+            let (area, shift) = workbench.read_with(cx, |workbench, _| (workbench.text_area_bounds.get(), workbench.minimap.info.as_ref().map_or(0., |(info, _)| info.margin_shift())));
+            assert_eq!(shift > 0., side == "left");
+            for (x, widget) in [(50., None), (5., Some(WidgetContext::LogMessage))] {
+                cx.simulate_mouse_down(gpui::point(gpui::px(area.left() + x), gpui::px(area.top() + 5.)), gpui::MouseButton::Middle, gpui::Modifiers::none());
+                workbench.update_in(cx, |workbench, window, cx| {
+                    assert!(workbench.middle_scroll.is_some(), "{side}, at {x}");
+                    assert_eq!(workbench.breakpoint_widget.as_ref().map(|widget| widget.context), widget, "{side}, at {x}");
+                    workbench.end_middle_scroll(cx);
+                    workbench.close_breakpoint_widget(window, cx);
+                });
+            }
         }
     }
 

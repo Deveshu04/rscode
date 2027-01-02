@@ -1872,7 +1872,7 @@ impl Workbench {
                 }
                 workbench.hide_content_hover(cx);
                 workbench.debug_hover_mouse_down(event.position, window, cx);
-                let margin_x = f32::from(event.position.x) - workbench.text_area_bounds.get().left() - margin_shift;
+                let margin_x = f32::from(event.position.x) - workbench.text_area_bounds.get().left();
                 let on_glyph_margin = (0. ..metrics.glyph_margin_width()).contains(&margin_x);
                 // The glyph margin's own action runs too: upstream stops the DOM event alone.
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) && !on_glyph_margin {
