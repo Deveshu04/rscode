@@ -136,11 +136,11 @@ pub enum TabStop {
     Nearest,
 }
 
-/// `AtomicTabMoveOperations.atomicPosition`: the column of the tab stop next to `column` inside the indentation, or
-/// `None` outside it and next to a partial indent.
-pub fn tab_stop_column(line: &str, column: usize, tab_size: usize, direction: TabStop) -> Option<usize> {
+/// `AtomicTabMoveOperations.atomicPosition`: the column of the tab stop next to `column` inside the indentation of the
+/// line's first `limit` chars, or `None` outside it and next to a partial indent.
+pub fn tab_stop_column(line: &str, limit: usize, column: usize, tab_size: usize, direction: TabStop) -> Option<usize> {
     let mut visible = vec![0];
-    for c in line.chars().take_while(|&c| c == ' ' || c == '\t') {
+    for c in line.chars().take(limit).take_while(|&c| c == ' ' || c == '\t') {
         visible.push(next_visible_column(c, visible[visible.len() - 1], tab_size));
     }
     let past_stop = visible.get(column)? % tab_size;
@@ -158,14 +158,9 @@ pub fn tab_stop_column(line: &str, column: usize, tab_size: usize, direction: Ta
     visible.iter().position(|&visible| visible == target)
 }
 
-/// `left` with `editor.stickyTabStops` (`leftPositionAtomicSoftTabs`).
-pub fn left_to_tab_stop(lines: &[String], position: Position, tab_size: usize) -> Position {
-    tab_stop_column(&lines[position.line], position.column, tab_size, TabStop::Left).map_or_else(|| left(lines, position), |column| Position::new(position.line, column))
-}
-
 /// `right` with `editor.stickyTabStops` (`rightPositionAtomicSoftTabs`).
 pub fn right_to_tab_stop(lines: &[String], position: Position, tab_size: usize) -> Position {
-    tab_stop_column(&lines[position.line], position.column, tab_size, TabStop::Right).map_or_else(|| right(lines, position), |column| Position::new(position.line, column))
+    tab_stop_column(&lines[position.line], usize::MAX, position.column, tab_size, TabStop::Right).map_or_else(|| right(lines, position), |column| Position::new(position.line, column))
 }
 
 /// `MoveOperations.vertical` on view lines: keeps the visible column, plus what the line could not hold
@@ -588,7 +583,7 @@ mod tests {
         ];
         for (line, left, right, nearest) in cases {
             for (direction, expected) in [(TabStop::Left, left), (TabStop::Right, right), (TabStop::Nearest, nearest)] {
-                let actual: Vec<isize> = (0..expected.len()).map(|column| tab_stop_column(line, column, 4, direction).map_or(-1, |column| column as isize)).collect();
+                let actual: Vec<isize> = (0..expected.len()).map(|column| tab_stop_column(line, usize::MAX, column, 4, direction).map_or(-1, |column| column as isize)).collect();
                 assert_eq!(actual, expected, "{line:?}");
             }
         }

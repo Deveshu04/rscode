@@ -53,9 +53,21 @@ impl Workbench {
 
     /// The tab stop settings of the active editor, which its next command uses (cursorCommon.ts `CursorConfiguration`).
     pub(super) fn refresh_tab_stops(&mut self) {
-        let Some(editor) = self.editors.active_mut() else { return };
+        let tab_stops = self.editors.active().map(|editor| self.tab_stops(editor));
+        if let (Some(editor), Some(tab_stops)) = (self.editors.active_mut(), tab_stops) {
+            editor.tab_stops = tab_stops;
+        }
+    }
+
+    pub(super) fn tab_stops(&self, editor: &OpenEditor) -> TabStops {
+        let model = editor.text_model();
+        if let Some(tab_stops) = model.tab_stops.get() {
+            return tab_stops;
+        }
         let settings = self.settings.lock().unwrap();
-        editor.tab_stops = TabStops { use_tab_stops: USE_TAB_STOPS.read(&settings, editor), sticky: STICKY_TAB_STOPS.read(&settings, editor), trim_on_delete: TRIM_WHITESPACE_ON_DELETE.read(&settings, editor) };
+        let tab_stops = TabStops { use_tab_stops: USE_TAB_STOPS.read(&settings, editor), sticky: STICKY_TAB_STOPS.read(&settings, editor), trim_on_delete: TRIM_WHITESPACE_ON_DELETE.read(&settings, editor) };
+        model.tab_stops.set(Some(tab_stops));
+        tab_stops
     }
 
     /// `configurationService.getValue` of an editor option outside a code editor: no language override.

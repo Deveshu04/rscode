@@ -72,7 +72,7 @@ pub mod zoom;
 
 pub use comment::{BLOCK_COMMENT_LINES, LineCommentKind};
 pub use lines_operations::CaseTransform;
-pub use cursor::{Position, Selection, TabStop, column_from_visible, tab_stop_column};
+pub use cursor::{Position, Selection, TabStop, column_from_visible};
 use folding::{FoldingMarkers, FoldingModel};
 pub use edit::{ContentChange, ContentChanged, CursorEdit, EditReason, History, Pasted, Replace, char_column, end_of, selections_after, text_between, utf16_column, valid_position};
 pub use multicursor::{ANNOUNCES_CURSOR_CHANGE, ColumnSelectData, Reveal};
@@ -883,6 +883,8 @@ pub struct TextModel {
     pub document: TextDocument,
     /// The two reveal options are shared by views of this resource and language.
     pub(crate) surrounding_lines: Cell<Option<(usize, bool)>>,
+    /// The tab stop settings, until a change of the settings, the language or the resource.
+    pub(crate) tab_stops: Cell<Option<TabStops>>,
     /// Updated with `document.lines` by `OpenEditor::replace_batch`.
     utf16_offsets: utf16_offsets::Utf16Offsets,
     /// `getVersionId`: 1 when opened, one more per content change.
@@ -957,7 +959,7 @@ pub struct OpenEditor {
     /// `true`, before the workbench has read the setting for this editor, so opening or splitting a file never
     /// scans it for occurrences first; the first render applies the setting and refreshes when it is on.
     pub occurrences_highlight_off: bool,
-    /// The tab stop settings, as the workbench last read them for this editor.
+    /// The tab stop settings its next command uses.
     pub tab_stops: TabStops,
     /// The last textual query of `refresh_highlights`: the model version, the word and its occurrences, which another
     /// selection on the same word and version shows again without scanning the document.
@@ -1089,7 +1091,7 @@ impl OpenEditor {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
         let utf16_offsets = utf16_offsets::Utf16Offsets::new(&document.lines);
-        let model = TextModel { document, surrounding_lines: Cell::new(None), utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
+        let model = TextModel { document, surrounding_lines: Cell::new(None), tab_stops: Cell::new(None), utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -1113,6 +1115,7 @@ impl OpenEditor {
         RefMut::map(self.model.borrow_mut(), |model| {
             // A language change or resource move can select different editor overrides.
             model.surrounding_lines.set(None);
+            model.tab_stops.set(None);
             &mut model.document
         })
     }

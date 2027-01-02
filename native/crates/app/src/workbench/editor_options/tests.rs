@@ -384,6 +384,28 @@ fn the_tab_stop_settings_take_the_language_block(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn a_changed_tab_stop_setting_reaches_the_open_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open_plaintext(cx, "tab-stops-change", "{}");
+    let file = dir.join("indented.txt");
+    std::fs::write(&file, "        x\n    y\n").unwrap();
+    workbench.update_in(cx, |w, window, cx| w.open_file(file, true, window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        let clicked = |workbench: &mut Workbench, cx: &mut gpui::Context<Workbench>| {
+            workbench.click_text(0, 3., gpui::Modifiers::none(), false, 1, cx);
+            workbench.editors.active().unwrap().selection().head.column
+        };
+        assert_eq!(clicked(workbench, cx), 3);
+        workbench.update_setting("editor.stickyTabStops", json!(true));
+        assert_eq!(clicked(workbench, cx), 4);
+        std::fs::write(dir.join("User/settings.json"), r#"{ "[plaintext]": { "editor.stickyTabStops": false } }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+        assert_eq!(clicked(workbench, cx), 3);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A configuration notification can be followed by revealRange before the next layout.
 #[gpui::test]
 fn a_reveal_uses_changed_margins_before_layout(cx: &mut TestAppContext) {

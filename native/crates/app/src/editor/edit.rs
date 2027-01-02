@@ -8,10 +8,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use super::auto_indent::{AutoIndent, Model};
-use super::cursor::{self, Position, Selection};
+use super::cursor::{self, Position, Selection, TabStop};
 use super::word_operations::{self, AutoClosing, DeleteWordContext, WordClassifier, WordDelete, WordDeleteKind, WordNavigation};
 use super::edit_batch::{EditBatch, shifted, splice_lines};
 use super::edit_stack::{AppliedEdit, ModelResource, SingleModelEditStackElement, UndoElement};
+use super::injected_text::InjectionOwner;
 use super::utf16_offsets::Utf16Offsets;
 use super::{OpenEditor, SharedModel, anchor_select, clipboard, folding, indent_guides};
 use crate::syntax::TextEdit;
@@ -259,17 +260,15 @@ impl OpenEditor {
     /// after the injections at its new column (`normalizePosition`), then at their cursor stop: going right stops
     /// after an inlay hint and goes past it with the next char, going left from there skips the stop before it.
     pub fn move_horizontally(&mut self, right: bool, select: bool) {
-        let (sticky, tab_size) = (self.tab_stops.sticky, self.document().indentation.tab_size);
         let mut heads = Vec::new();
         for (index, &selection) in self.selections.iter().enumerate() {
             let lines = &self.document().lines;
             let edge_past = |edge: Position| if edge == selection.head { self.head_past_injections(index) } else { 0 };
+            let stop = if self.tab_stops.sticky { self.tab_stop(selection.head, if right { TabStop::Right } else { TabStop::Left }) } else { None };
             let (head, past) = match (select || selection.is_empty(), right) {
                 (true, false) if selection.head == Position::default() => (selection.head, 0),
-                (true, false) if sticky => (cursor::left_to_tab_stop(lines, selection.head, tab_size), usize::MAX),
-                (true, true) if sticky => (cursor::right_to_tab_stop(lines, selection.head, tab_size), usize::MAX),
-                (true, false) => (cursor::left(lines, selection.head), usize::MAX),
-                (true, true) => (cursor::right(lines, selection.head), usize::MAX),
+                (true, false) => (stop.unwrap_or_else(|| cursor::left(lines, selection.head)), usize::MAX),
+                (true, true) => (stop.unwrap_or_else(|| cursor::right(lines, selection.head)), usize::MAX),
                 (false, false) => (selection.start(), edge_past(selection.start())),
                 (false, true) => (selection.end(), edge_past(selection.end())),
             };
@@ -278,6 +277,19 @@ impl OpenEditor {
         let mut moved = heads.iter();
         self.move_cursors(select, |_, _, _| (moved.next().expect("one head per cursor").0, 0));
         self.set_heads_past_injections(heads);
+    }
+
+    /// The tab stop `editor.stickyTabStops` takes `position` to, read from the view line: none on the later view lines of
+    /// a wrapped line (viewModelLines.ts `getLineIndentColumn`), and injected text ends the indentation, but for an
+    /// extension's `before` and `after` content, which upstream draws with CSS.
+    pub fn tab_stop(&self, position: Position, direction: TabStop) -> Option<Position> {
+        let segment = self.segment(self.view_line(position.line));
+        if !segment.last && position.column >= segment.end {
+            return None;
+        }
+        let limit = self.injected_text_on(position.line).iter().find(|injection| injection.owner != InjectionOwner::DecorationContent).map_or(segment.end, |injection| injection.position.column.min(segment.end));
+        let document = self.document();
+        cursor::tab_stop_column(&document.lines[position.line], limit, position.column, document.indentation.tab_size, direction).map(|column| Position::new(position.line, column))
     }
 
     /// `cursorUp`/`cursorDown` and `cursorPageUp`/`cursorPageDown`: `count` lines from a selection's start or end,
