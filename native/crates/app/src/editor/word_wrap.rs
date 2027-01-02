@@ -163,13 +163,19 @@ pub(super) fn is_blank_char(c: char) -> bool {
 /// does not see: it has no unit, only its drawn width counts before the units after it.
 fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
     let mut units = Vec::new();
+    each_unit(text, injections, |unit| units.push(unit));
+    units
+}
+
+/// The units of `line_units`, one at a time.
+fn each_unit<'a>(text: &str, injections: &'a [InjectedText], mut each: impl FnMut(Unit<'a>)) {
     let mut pending = injections.iter().enumerate().peekable();
     for (column, c) in text.chars().map(Some).chain([None]).enumerate() {
         let mut injected_before = 0.;
         let past = Cell::new(0);
         let decoration_content = Cell::new(0.);
-        let mut push = |units: &mut Vec<Unit<'a>>, c, fixed, wrap_width, drawn: f64| {
-            units.push(Unit { column, past: past.get(), c, fixed, wrap_width, drawn: Some(drawn), injected_before, hint_char: None });
+        let mut push = |c, fixed, wrap_width, drawn: f64, hint_char| {
+            each(Unit { column, past: past.get(), c, fixed, wrap_width, drawn: Some(drawn), injected_before, hint_char });
             injected_before += decoration_content.take() + drawn;
         };
         while let Some((injection_index, injection)) = pending.next_if(|(_, injection)| injection.position.column == column) {
@@ -180,37 +186,34 @@ fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
                 continue;
             }
             match injection.wrap {
-                WrapWidth::Fixed => push(&mut units, None, injection.content.as_str(), Some(columns), columns),
-                WrapWidth::Chars if chars == 0 => push(&mut units, None, "", Some(0.), columns),
-                WrapWidth::Chars => injection.content.chars().for_each(|c| push(&mut units, Some(c), "", None, columns / chars as f64)),
+                WrapWidth::Fixed => push(None, injection.content.as_str(), Some(columns), columns, None),
+                WrapWidth::Chars if chars == 0 => push(None, "", Some(0.), columns, None),
+                WrapWidth::Chars => injection.content.chars().for_each(|c| push(Some(c), "", None, columns / chars as f64, None)),
                 WrapWidth::Hint { left, right, padding, .. } => {
                     let (left, right, padding) = (left as f64, right as f64, padding as f64);
                     if left > 0. {
-                        push(&mut units, None, "", Some(left), left);
+                        push(None, "", Some(left), left, None);
                     }
                     // The padding box draws with the first label char and the last, the wrapping skips it.
                     let share = (columns - left - right - 2. * padding) / chars.max(1) as f64;
                     for (index, c) in injection.content.chars().enumerate() {
                         let first = if index == 0 { padding } else { 0. };
                         let last = if index + 1 == chars { padding } else { 0. };
-                        push(&mut units, Some(c), "", None, first + share + last);
                         let (split_right, split_left) = injection.wrap.hint_split_padding(index);
-                        if index > 0 && split_right + split_left > 0. {
-                            units.last_mut().expect("pushed above").hint_char = Some((injection_index, index, split_right as f64, split_left as f64));
-                        }
+                        let hint_char = (index > 0 && split_right + split_left > 0.).then_some((injection_index, index, split_right as f64, split_left as f64));
+                        push(Some(c), "", None, first + share + last, hint_char);
                     }
                     if right > 0. {
-                        push(&mut units, None, "", Some(right), right);
+                        push(None, "", Some(right), right, None);
                     }
                 }
             }
             past.set(past.get() + 1);
         }
         if c.is_some() {
-            units.push(Unit { column, past: past.get(), c, fixed: "", wrap_width: None, drawn: None, injected_before, hint_char: None });
+            each(Unit { column, past: past.get(), c, fixed: "", wrap_width: None, drawn: None, injected_before, hint_char: None });
         }
     }
-    units
 }
 
 /// `createLineBreaks` of monospaceLineBreaksComputer.ts over the line with its injected text applied. Upstream
@@ -790,13 +793,19 @@ impl OpenEditor {
     pub(super) fn view_line_chars(&self, view_line: usize) -> Vec<(char, Position, usize)> {
         let line = self.model_line(view_line);
         let document = self.document();
-        let units = line_units(&document.lines[line], self.injected_text_on(line));
         let breaks = self.word_wrap.breaks.get(line).filter(|_| self.wraps()).and_then(|breaks| breaks.as_ref());
-        let row = breaks.map_or(0..units.len(), |breaks| {
+        let row = breaks.map_or(0..usize::MAX, |breaks| {
             let index = view_line - self.view_line(line);
             index.checked_sub(1).map_or(0, |previous| breaks.unit_ends[previous])..breaks.unit_ends[index]
         });
-        units[row].iter().flat_map(|unit| unit.c.into_iter().chain(unit.fixed.chars()).map(move |c| (c, Position::new(line, unit.column), unit.past))).collect()
+        let (mut chars, mut index) = (Vec::new(), 0);
+        each_unit(&document.lines[line], self.injected_text_on(line), |unit| {
+            if row.contains(&index) {
+                chars.extend(unit.c.into_iter().chain(unit.fixed.chars()).map(|c| (c, Position::new(line, unit.column), unit.past)));
+            }
+            index += 1;
+        });
+        chars
     }
 
     /// The view line `position` shows on; `row_end` keeps a position at a wrap point on the view line it ends.
