@@ -916,6 +916,16 @@ mod tests {
             set(workbench, "debug.showBreakpointsInOverviewRuler", json!(true));
             assert_eq!(lines(workbench), [(0, 0), (2, 2)]);
         });
+        let mut marks = |show: bool| {
+            workbench.update(cx, |workbench, cx| {
+                set(workbench, "debug.showBreakpointsInOverviewRuler", json!(show));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let color = workbench.read_with(cx, |workbench, _| workbench.color("debugIcon.breakpointForeground"));
+            cx.update(|window, _| window.painted_quads().iter().filter(|quad| quad.background == color.into()).count())
+        };
+        assert_eq!([marks(false), marks(true)], [0, 2]);
     }
 
     /// `getContextMenuActions`: one breakpoint's actions, submenus for several, Run to Line while stopped.
