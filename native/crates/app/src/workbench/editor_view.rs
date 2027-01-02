@@ -3885,26 +3885,7 @@ impl Workbench {
                 if let Some(background) = background {
                     paint(window, 0., 0., canvas_width, canvas_height, background);
                 }
-                // In z-index order: Go to Line's range in all lanes, find matches at 10, the current match at 13.
-                let center = (lanes.center_x, lanes.center_width);
-                for (lines, color, (x, width)) in [
-                    (&range_lines, range_color, (lanes.full_x, lanes.full_width)),
-                    (&info_lines, info_color, (lanes.right_x, lanes.right_width)),
-                    (&error_lines, error_color, (lanes.right_x, lanes.right_width)),
-                    (&marker_info_lines, marker_info, (lanes.right_x, lanes.right_width)),
-                    (&marker_warning_lines, marker_warning, (lanes.right_x, lanes.right_width)),
-                    (&marker_error_lines, marker_error, (lanes.right_x, lanes.right_width)),
-                    (&resolved_lines, resolved, center),
-                    (&unresolved_lines, unresolved, center),
-                    (&draft_lines, draft, center),
-                    (&breakpoint_lines, breakpoint_color, (lanes.full_x, lanes.center_x - lanes.full_x)),
-                    (&highlight_lines, highlight, center),
-                    (&read_lines, read_color, center),
-                    (&write_lines, write_color, center),
-                    (&bracket_lines, bracket_color, center),
-                    (&find_lines, find_color, center),
-                    (&current_find_lines, find_color, center),
-                ] {
+                let paint_lines = |window: &mut Window, lines: &[(usize, usize)], color: Rgba, (x, width): (f32, f32)| {
                     let mut previous: Option<(f32, f32)> = None;
                     for (start_line, end_line) in lines {
                         let mut y1 = (line_top(*start_line) * ratio).floor();
@@ -3927,6 +3908,27 @@ impl Workbench {
                     if let Some((start, end)) = previous {
                         paint(window, x, start, width, end - start, color);
                     }
+                };
+                // In z-index order: Go to Line's range in all lanes, find matches at 10, the current match at 13.
+                let center = (lanes.center_x, lanes.center_width);
+                for (lines, color, lane) in [
+                    (&range_lines, range_color, (lanes.full_x, lanes.full_width)),
+                    (&info_lines, info_color, (lanes.right_x, lanes.right_width)),
+                    (&error_lines, error_color, (lanes.right_x, lanes.right_width)),
+                    (&marker_info_lines, marker_info, (lanes.right_x, lanes.right_width)),
+                    (&marker_warning_lines, marker_warning, (lanes.right_x, lanes.right_width)),
+                    (&marker_error_lines, marker_error, (lanes.right_x, lanes.right_width)),
+                    (&resolved_lines, resolved, center),
+                    (&unresolved_lines, unresolved, center),
+                    (&draft_lines, draft, center),
+                    (&highlight_lines, highlight, center),
+                    (&read_lines, read_color, center),
+                    (&write_lines, write_color, center),
+                    (&bracket_lines, bracket_color, center),
+                    (&find_lines, find_color, center),
+                    (&current_find_lines, find_color, center),
+                ] {
+                    paint_lines(window, lines, color, lane);
                 }
                 // Extension decorations' `overviewRulerColor` in their `OverviewRulerLane`.
                 for (start, end, color, lane) in &decoration_marks {
@@ -3946,6 +3948,8 @@ impl Workbench {
                     let y2 = ((line_top(end) + line_height) * ratio).floor().max(y1 + min_height);
                     paint(window, lanes.full_x, y1, lanes.center_x - lanes.full_x, y2 - y1, color);
                 }
+                // breakpointEditorContribution.ts: at z-index 9999.
+                paint_lines(window, &breakpoint_lines, breakpoint_color, (lanes.full_x, lanes.center_x - lanes.full_x));
                 // Cursors sorted by line; touching marks of one color paint as one.
                 let height = (2. * scale).floor();
                 let half = (height / 2.).floor();

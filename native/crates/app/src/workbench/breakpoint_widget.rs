@@ -344,7 +344,9 @@ impl Workbench {
         if self.setting("debug.showBreakpointsInOverviewRuler") != true {
             return Vec::new();
         }
-        let mut lines: Vec<_> = self.debug.model.breakpoints_in(&editor.document().uri_string()).map(|breakpoint| breakpoint.line_number().saturating_sub(1) as usize).map(|line| (line, line)).collect();
+        let (uri, line_count) = (editor.document().uri_string(), editor.document().lines.len());
+        let lines = self.debug.model.breakpoints_in(&uri).map(|breakpoint| breakpoint.line_number().saturating_sub(1) as usize);
+        let mut lines: Vec<_> = lines.filter(|line| *line < line_count).map(|line| (line, line)).collect();
         lines.sort();
         lines
     }
@@ -426,9 +428,9 @@ impl Workbench {
         div().absolute().top(px(top)).left(px(left)).h(px(line_height)).flex().items_center().child(icon).into_any_element()
     }
 
-    /// breakpointEditorContribution.ts `onEditorMouseDown` on the glyph margin: Shift toggles enablement, a click
-    /// removes (asking first when a condition would be lost) or adds a breakpoint. On an empty line Alt+click and the
-    /// middle button (`debug.gutterMiddleClickAction`) open the widget instead.
+    /// breakpointEditorContribution.ts `onEditorMouseDown` on the glyph margin: Alt edits, Shift toggles enablement, a
+    /// click removes (asking first when a condition would be lost), enables or adds a breakpoint. On an empty line
+    /// Alt+click and the middle button (`debug.gutterMiddleClickAction`) open the widget instead.
     fn glyph_margin_clicked(&mut self, uri: &Value, line: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.line_breakpoints(uri, line);
         if ids.is_empty() {
@@ -452,7 +454,12 @@ impl Workbench {
         }
         let breakpoints: Vec<Breakpoint> = ids.iter().filter_map(|id| self.debug.model.breakpoint(id).cloned()).collect();
         let enabled = breakpoints.iter().any(|breakpoint| breakpoint.base.enabled);
-        if event.modifiers.shift {
+        if event.modifiers.alt {
+            self.show_breakpoint_widget(line, None, ids.first().cloned(), WidgetContext::Condition, window, cx);
+            return;
+        }
+        let has_condition = breakpoints.iter().any(|breakpoint| breakpoint.base.condition.is_some() || breakpoint.base.log_message.is_some() || breakpoint.base.hit_condition.is_some() || breakpoint.triggered_by.is_some());
+        if event.modifiers.shift || !enabled && !has_condition {
             let mut change = crate::debug::BreakpointsChange::default();
             for id in &ids {
                 change.changed.extend(self.debug.model.set_enablement(id, !enabled).changed);
@@ -460,7 +467,6 @@ impl Workbench {
             self.breakpoints_changed(change, true, cx);
             return;
         }
-        let has_condition = breakpoints.iter().any(|breakpoint| breakpoint.base.condition.is_some() || breakpoint.base.log_message.is_some() || breakpoint.base.hit_condition.is_some() || breakpoint.triggered_by.is_some());
         if !has_condition {
             let change = self.debug.model.remove_breakpoints(&ids);
             self.breakpoints_changed(change, true, cx);
@@ -892,6 +898,9 @@ mod tests {
             assert_eq!(click("none", gpui::MouseButton::Middle, none), (None, 0));
             assert_eq!(click("none", gpui::MouseButton::Left, gpui::Modifiers::alt()), (Some(WidgetContext::Condition), 0));
             assert_eq!(click("none", gpui::MouseButton::Left, none), (None, 1));
+            assert_eq!(click("none", gpui::MouseButton::Left, gpui::Modifiers::alt()), (Some(WidgetContext::Condition), 1), "Alt edits it");
+            assert_eq!(click("none", gpui::MouseButton::Left, gpui::Modifiers::shift()), (None, 1), "Shift disables it");
+            assert_eq!(click("logpoint", gpui::MouseButton::Middle, none), (None, 1), "a disabled one is enabled");
             assert_eq!(click("logpoint", gpui::MouseButton::Middle, none), (None, 0), "a line with a breakpoint loses it");
         });
     }
@@ -901,7 +910,7 @@ mod tests {
         let (workbench, cx, _host) = workbench_with_tests("debug-ruler", &[], cx);
         workbench.update(cx, |workbench, _| {
             let uri = workbench.editors.active().unwrap().document().uri();
-            workbench.debug.model.add_breakpoints(&uri, vec![BreakpointData::at(3), BreakpointData::at(1)]);
+            workbench.debug.model.add_breakpoints(&uri, vec![BreakpointData::at(3), BreakpointData::at(1), BreakpointData::at(100)]);
             let lines = |workbench: &Workbench| workbench.breakpoint_ruler_lines(workbench.editors.active().unwrap());
             assert!(lines(workbench).is_empty());
             set(workbench, "debug.showBreakpointsInOverviewRuler", json!(true));
