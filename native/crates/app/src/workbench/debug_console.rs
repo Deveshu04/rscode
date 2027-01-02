@@ -1304,6 +1304,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_console_draws_in_the_configured_font_family(cx: &mut TestAppContext) {
+        super::super::editor_view::font_info::install_test_family("Console Face");
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_debug_console(true, window, cx));
+        let mut family = |value: &str| {
+            workbench.update(cx, |workbench, cx| {
+                set(workbench, &[("debug.console.fontFamily", json!(value))]);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| workbench.repl_look().font_family)
+        };
+        assert_ne!(family("default"), "Console Face");
+        assert_eq!(family("Console Face"), "Console Face");
+    }
+
+    #[gpui::test]
     fn input_lines_are_the_configured_line_height_apart(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
         cx.simulate_resize(gpui::size(px(1024.), px(768.)));
