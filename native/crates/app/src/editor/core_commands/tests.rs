@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::editor::edit::tests::editor;
-use crate::editor::injected_text::{InjectionOwner, WrapWidth};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
+use crate::editor::word_wrap::{BREAK_AFTER, BREAK_BEFORE, WrapOptions, WrappingIndent};
 use crate::editor::{LINE_HEIGHT, Selection};
 
 const TEXT: &str = "    \tMy First Line\t \n\tMy Second Line\n    Third Line🐶\n\n1";
@@ -74,12 +75,47 @@ fn a_negative_count_keeps_the_edge_a_selection_collapses_to() {
     }
 }
 
+fn injected(line: usize, column: usize, owner: InjectionOwner) -> InjectedText {
+    InjectedText { position: Position::new(line, column), columns: 4., content: "hint".into(), wrap: WrapWidth::Chars, owner, id: 0, at_range_start: false }
+}
+
+#[test]
+fn a_line_with_only_decoration_content_is_blank() {
+    let mut editor = editor("a\n\nb", "\n");
+    editor.set_injected_text(InjectionOwner::DecorationContent, vec![injected(1, 0, InjectionOwner::DecorationContent)]);
+    run(&mut editor, json!({ "to": "nextBlankLine", "by": "wrappedLine" }));
+    assert_eq!(head(&editor), (2, 1));
+}
+
+/// modelLineProjection.ts `getViewLineContent`: injected text at a wrap is on the view line it shows on alone.
+#[test]
+fn injected_text_at_a_wrap_leaves_the_view_line_before_it_blank() {
+    let mut editor = editor("a\n   x", "\n");
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![injected(1, 3, InjectionOwner::InlayHint)]);
+    let options = WrapOptions {
+        column: 3,
+        viewport_wrapping: false,
+        tab_size: 4,
+        indent: WrappingIndent::None,
+        keep_all: false,
+        wrap_on_escaped_line_feeds: false,
+        columns_for_full_width_char: 2.,
+        two_cell_full_width: false,
+        break_before: BREAK_BEFORE.into(),
+        break_after: BREAK_AFTER.into(),
+    };
+    let lines = editor.document().lines.clone();
+    editor.word_wrap.configure(Some(options), &lines, &editor.injected_text);
+    assert_eq!(editor.view_line_columns(1), (1, (0, 0.), Some((3, 0.))));
+    run(&mut editor, json!({ "to": "nextBlankLine", "by": "wrappedLine" }));
+    assert_eq!(head(&editor), (2, 1));
+}
+
 /// viewModelLines.ts `getLineFirstNonWhitespaceColumn` reads the view line with its injected text.
 #[test]
 fn a_line_with_only_injected_text_is_blank_by_model_lines_alone() {
     let mut editor = editor("a\n\nb\n\nc", "\n");
-    let hint = InjectedText { position: Position::new(1, 0), columns: 4., content: "hint".into(), wrap: WrapWidth::Fixed, owner: InjectionOwner::InlayHint, id: 0, at_range_start: false };
-    editor.set_injected_text(InjectionOwner::InlayHint, vec![hint]);
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![injected(1, 0, InjectionOwner::InlayHint)]);
     run(&mut editor, json!({ "to": "nextBlankLine", "by": "wrappedLine" }));
     assert_eq!(head(&editor), (4, 1));
     move_to(&mut editor, (1, 1));

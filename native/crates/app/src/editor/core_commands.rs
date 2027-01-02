@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::cursor::{self, Position};
 use super::edit::{char_column, utf16_column};
-use super::injected_text::InjectedText;
+use super::injected_text::InjectionOwner;
 use super::word_wrap::Segment;
 use super::{OpenEditor, Viewport, folding};
 
@@ -312,15 +312,26 @@ impl OpenEditor {
                     LINE_SCANS.set(LINE_SCANS.get() + 1);
                     blanks = (line, document.lines[line].chars().map(is_blank_char).collect());
                 }
-                let end = end.unwrap_or(blanks.1.len());
-                let injected = |injection: &InjectedText| injection.position.line == line && (start..=end).contains(&injection.position.column) && !injection.content.chars().all(is_blank_char);
-                blanks.1[start..end].iter().all(|blank| *blank) && !self.injected_text.iter().any(injected)
+                let chars = start.0..end.map_or(blanks.1.len(), |(end, _)| end);
+                blanks.1[chars].iter().all(|blank| *blank) && !self.shows_injected_text(line, start, end)
             };
             let segment = self.segment(find_blank_line(self.head_view_line(index), self.view_line_count(), next, blank));
             return Position::new(segment.line, segment.start);
         }
         let blank = |line: usize| document.lines[line].chars().all(is_blank_char);
         Position::new(find_blank_line(self.selections[index].head.line, document.lines.len(), next, blank), 0)
+    }
+
+    /// Whether the view line from `start` to `end` of `line` (`view_line_columns`) has injected text that is not blank.
+    /// An extension's `before` and `after` content is none: upstream draws it with CSS, outside the line's text.
+    fn shows_injected_text(&self, line: usize, start: (usize, f32), end: Option<(usize, f32)>) -> bool {
+        let mut at = (0, 0.);
+        self.injected_text_on(line).iter().filter(|injection| injection.owner != InjectionOwner::DecorationContent).any(|injection| {
+            let column = injection.position.column;
+            let from = if at.0 == column { at.1 } else { 0. };
+            at = (column, from + injection.columns);
+            (column, at.1) > start && end.is_none_or(|end| (column, from) < end) && !injection.content.chars().all(is_blank_char)
+        })
     }
 
     /// `_moveToViewMinColumn`, `_moveToViewFirstNonWhitespaceColumn`, `_moveToViewCenterColumn` and
